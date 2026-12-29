@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
@@ -6,6 +8,19 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+val googleMapsApiKey: String = (
+    System.getenv("HCMC_GOOGLE_MAPS_API_KEY")
+        ?: localProperties.getProperty("HCMC_GOOGLE_MAPS_API_KEY")
+        ?: ""
+).trim().replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "com.hcmcbustracker.core.network"
     compileSdk = 35
@@ -13,6 +28,7 @@ android {
     defaultConfig {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GOOGLE_MAPS_API_KEY", "\"$googleMapsApiKey\"")
     }
 
     compileOptions {
@@ -21,6 +37,10 @@ android {
     }
     kotlinOptions {
         jvmTarget = "21"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
@@ -50,4 +70,5 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
 }

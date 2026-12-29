@@ -9,6 +9,7 @@ import com.hcmcbustracker.core.database.entity.FavoriteStopEntity
 import com.hcmcbustracker.core.database.entity.RouteEntity
 import com.hcmcbustracker.core.database.entity.RouteStopCrossReference
 import com.hcmcbustracker.core.database.entity.SyncMetadataEntity
+import com.hcmcbustracker.core.database.mapper.toCachedEntity
 import com.hcmcbustracker.core.database.mapper.toDomain
 import com.hcmcbustracker.core.database.mapper.toEntity
 import com.hcmcbustracker.core.database.seed.StaticDatasetManager
@@ -39,10 +40,12 @@ import com.hcmcbustracker.core.network.polling.GlobalPollingCoordinator
 import com.hcmcbustracker.core.network.polling.PollingResourceKey
 import com.hcmcbustracker.core.network.util.SafeApiCall
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +82,12 @@ class BusRepositoryImpl @Inject constructor(
     private val favoriteRouteDao = database.favoriteRouteDao()
     private val syncMetadataDao = database.syncMetadataDao()
     private val staticDatasetMetadataDao = database.staticDatasetMetadataDao()
+    private val timetableCacheDao = database.timetableCacheDao()
+    private val passiveCollector = com.hcmcbustracker.core.database.collector.PassiveTransitCollector(
+        database = database,
+        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+        isEnabledProvider = { _userPreferencesFlow.value.backgroundOptimizationEnabled }
+    )
 
     private val prefs = context.getSharedPreferences("hcmc_bus_tracker_prefs", Context.MODE_PRIVATE)
     private val _userPreferencesFlow = MutableStateFlow(loadInitialPreferences())
@@ -96,13 +105,32 @@ class BusRepositoryImpl @Inject constructor(
             ?.mapNotNull { it.toIntOrNull() }
             ?.toSet()
             .orEmpty()
+        val pairsRaw = prefs.getString("pref_favorite_route_pairs", null)
+        val pairs = if (pairsRaw != null) {
+            try {
+                json.decodeFromString<List<com.hcmcbustracker.core.model.FavoriteRoutePair>>(pairsRaw)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else emptyList()
         return UserPreferences(
             themeMode = themeMode,
             pollingIntervalSeconds = pollingSec,
             notificationsEnabled = notifEnabled,
             alertTimeMinutes = timeMin,
             alertDistanceMeters = distMeters,
-            disabledStopNotificationIds = disabledStops
+            disabledStopNotificationIds = disabledStops,
+            alertSoundEnabled = prefs.getBoolean("pref_alert_sound", true),
+            alertVibrationEnabled = prefs.getBoolean("pref_alert_vibration", true),
+            quietHoursEnabled = prefs.getBoolean("pref_quiet_hours_enabled", false),
+            quietHoursStartHour = prefs.getInt("pref_quiet_hours_start", 22),
+            quietHoursEndHour = prefs.getInt("pref_quiet_hours_end", 6),
+            watchMaxDurationMinutes = prefs.getInt("pref_watch_max_duration_min", 45),
+            backgroundOptimizationEnabled = prefs.getBoolean("pref_bg_optimization", true),
+            wifiOnlyStaticSync = prefs.getBoolean("pref_wifi_only_static_sync", true),
+            autoCheckUpdates = prefs.getBoolean("pref_auto_check_updates", true),
+            skippedUpdateVersionCode = prefs.getInt("pref_skipped_update_vc", -1),
+            favoriteRoutePairs = pairs
         )
     }
 
@@ -351,14 +379,19 @@ class BusRepositoryImpl @Inject constructor(
     override fun observePollingDiagnostics(): Flow<PollingDiagnosticsSnapshot> =
         pollingCoordinator.diagnostics
 
-    override suspend fun fetchRealtimePrediction(stopId: Int): NetworkResult<List<Prediction>> =
-        executePredictionListCall(
+    override suspend fun fetchRealtimePrediction(stopId: Int): NetworkResult<List<Prediction>> {
+        val result = executePredictionListCall(
             key = PollingResourceKey(
                 endpointId = EndpointCapabilityRegistry.ENDPOINT_PREDICT_BY_STOP_ID,
                 scopeParams = mapOf("stopId" to stopId.toString())
             ),
             bypassCache = true
         ) { apiService.getPredictionByStopId(stopId) }
+        if (result is NetworkResult.Success && result.data.isNotEmpty()) {
+            passiveCollector.onStopPredictionsObserved(stopId, "", result.data)
+        }
+        return result
+    }
 
     override suspend fun fetchRealtimePredictionByCode(stopCode: String): NetworkResult<List<Prediction>> =
         executePredictionListCall(
@@ -549,6 +582,13 @@ class BusRepositoryImpl @Inject constructor(
                     currentMillis = nowMs
                 )
                 outcomes[key] = NetworkResult.Success(merged)
+                if (merged.vehicles.isNotEmpty()) {
+                    passiveCollector.onRouteVehiclesObserved(
+                        routeId = target.routeId,
+                        varId = target.varId,
+                        vehicles = merged.vehicles
+                    )
+                }
                 for (v in merged.vehicles) {
                     totalMergedVehicles++
                     if (!v.isGpsTimestampUnchanged) newDtsCount++
@@ -708,6 +748,261 @@ class BusRepositoryImpl @Inject constructor(
         routePathDao.clearAllPaths()
     }
 
+    // --- v1.2.1 (Room v5): Passive Analytics, Last-Known Vehicles, Watches & Recent Places ---
+
+    override suspend fun getCorridorSpeedPrior(
+        routeId: Int,
+        varId: Int,
+        timeBucket: com.hcmcbustracker.core.model.TimeBucket,
+        isWeekend: Boolean,
+        minSamples: Int
+    ): Double? {
+        val rows = database.corridorSpeedStatDao()
+            .getForVariantBucket(routeId, varId, timeBucket.name, isWeekend)
+            .filter { it.sampleCount >= minSamples && it.avgSpeedMps in 0.8..25.0 }
+        if (rows.isEmpty()) return null
+        val totalWeight = rows.sumOf { it.sampleCount }.toDouble()
+        return rows.sumOf { it.avgSpeedMps * it.sampleCount } / totalWeight
+    }
+
+    override suspend fun getVehicleLastSeen(plateNumber: String): com.hcmcbustracker.core.model.VehicleLastSeen? {
+        val norm = com.hcmcbustracker.core.model.LicensePlateNormalizer.normalize(plateNumber)
+        if (norm.isBlank()) return null
+        return database.vehicleLastSeenDao().getByNormalizedPlate(norm)?.let { e ->
+            com.hcmcbustracker.core.model.VehicleLastSeen(
+                normalizedPlate = e.normalizedPlate,
+                displayPlate = e.displayPlate,
+                routeId = e.routeId,
+                routeNo = e.routeNo,
+                varId = e.varId,
+                lastStopId = e.lastStopId,
+                lastStopName = e.lastStopName,
+                lastSeenAtMillis = e.lastSeenAtMillis,
+                gpsTimestampMillis = e.gpsTimestampMillis
+            )
+        }
+    }
+
+    override fun observeVehicleLastSeen(plateNumber: String): Flow<com.hcmcbustracker.core.model.VehicleLastSeen?> {
+        val norm = com.hcmcbustracker.core.model.LicensePlateNormalizer.normalize(plateNumber)
+        return database.vehicleLastSeenDao().observeByNormalizedPlate(norm).map { e ->
+            e?.let {
+                com.hcmcbustracker.core.model.VehicleLastSeen(
+                    normalizedPlate = it.normalizedPlate,
+                    displayPlate = it.displayPlate,
+                    routeId = it.routeId,
+                    routeNo = it.routeNo,
+                    varId = it.varId,
+                    lastStopId = it.lastStopId,
+                    lastStopName = it.lastStopName,
+                    lastSeenAtMillis = it.lastSeenAtMillis,
+                    gpsTimestampMillis = it.gpsTimestampMillis
+                )
+            }
+        }
+    }
+
+    override fun observeArrivalWatchConfigs(): Flow<List<com.hcmcbustracker.core.model.ArrivalWatchConfig>> =
+        database.arrivalWatchConfigDao().observeAll().map { list ->
+            list.map { e ->
+                com.hcmcbustracker.core.model.ArrivalWatchConfig(
+                    watchId = e.watchId,
+                    stopId = e.stopId,
+                    stopName = e.stopName,
+                    routeId = e.routeId,
+                    routeNo = e.routeNo,
+                    varId = e.varId,
+                    plateNumber = e.plateNumber,
+                    secondaryRouteId = e.secondaryRouteId,
+                    secondaryRouteNo = e.secondaryRouteNo,
+                    timeThresholdMinutes = e.timeThresholdMinutes,
+                    distanceThresholdMeters = e.distanceThresholdMeters,
+                    soundEnabled = e.soundEnabled,
+                    vibrationEnabled = e.vibrationEnabled,
+                    isEnabled = e.isEnabled,
+                    createdAtMillis = e.createdAtMillis
+                )
+            }
+        }
+
+    override suspend fun saveArrivalWatchConfig(config: com.hcmcbustracker.core.model.ArrivalWatchConfig) {
+        database.arrivalWatchConfigDao().upsert(
+            com.hcmcbustracker.core.database.entity.ArrivalWatchConfigEntity(
+                watchId = config.watchId,
+                stopId = config.stopId,
+                stopName = config.stopName,
+                routeId = config.routeId,
+                routeNo = config.routeNo,
+                varId = config.varId,
+                plateNumber = config.plateNumber,
+                secondaryRouteId = config.secondaryRouteId,
+                secondaryRouteNo = config.secondaryRouteNo,
+                timeThresholdMinutes = config.timeThresholdMinutes,
+                distanceThresholdMeters = config.distanceThresholdMeters,
+                soundEnabled = config.soundEnabled,
+                vibrationEnabled = config.vibrationEnabled,
+                isEnabled = config.isEnabled,
+                createdAtMillis = config.createdAtMillis
+            )
+        )
+    }
+
+    override suspend fun deleteArrivalWatchConfig(watchId: String) {
+        database.arrivalWatchConfigDao().deleteById(watchId)
+    }
+
+    override fun observeRecentPlaces(limit: Int): Flow<List<com.hcmcbustracker.core.model.RecentPlace>> =
+        database.recentPlaceDao().observeRecent(limit).map { list ->
+            list.map { e ->
+                val type = runCatching {
+                    com.hcmcbustracker.core.model.RecentPlaceType.valueOf(e.placeType)
+                }.getOrDefault(com.hcmcbustracker.core.model.RecentPlaceType.BUS_STOP)
+                com.hcmcbustracker.core.model.RecentPlace(
+                    placeKey = e.placeKey,
+                    placeId = e.placeId,
+                    stopId = e.stopId,
+                    primaryLabel = e.primaryLabel,
+                    secondaryLabel = e.secondaryLabel,
+                    placeType = type,
+                    // Never surface persisted lat/lng for non-public-stop Google place entries
+                    stopLat = if (type == com.hcmcbustracker.core.model.RecentPlaceType.BUS_STOP) e.stopLat else null,
+                    stopLng = if (type == com.hcmcbustracker.core.model.RecentPlaceType.BUS_STOP) e.stopLng else null,
+                    lastUsedAtMillis = e.lastUsedAtMillis
+                )
+            }
+        }
+
+    override suspend fun saveRecentPlace(place: com.hcmcbustracker.core.model.RecentPlace) {
+        // Google Maps Platform ToS §3.2.3: never persist lat/lng for Google Places entries
+        val isPublicBusStop = place.placeType == com.hcmcbustracker.core.model.RecentPlaceType.BUS_STOP
+        database.recentPlaceDao().upsert(
+            com.hcmcbustracker.core.database.entity.RecentPlaceEntity(
+                placeKey = place.placeKey,
+                placeId = place.placeId,
+                stopId = place.stopId,
+                primaryLabel = place.primaryLabel,
+                secondaryLabel = place.secondaryLabel,
+                placeType = place.placeType.name,
+                stopLat = if (isPublicBusStop) place.stopLat else null,
+                stopLng = if (isPublicBusStop) place.stopLng else null,
+                lastUsedAtMillis = place.lastUsedAtMillis
+            )
+        )
+    }
+
+    override suspend fun deleteRecentPlace(placeKey: String) {
+        database.recentPlaceDao().deleteByKey(placeKey)
+    }
+
+    override suspend fun getPinnedPlace(type: com.hcmcbustracker.core.model.RecentPlaceType): com.hcmcbustracker.core.model.RecentPlace? {
+        return database.recentPlaceDao().getPinnedByType(type.name)?.let { e ->
+            com.hcmcbustracker.core.model.RecentPlace(
+                placeKey = e.placeKey,
+                placeId = e.placeId,
+                stopId = e.stopId,
+                primaryLabel = e.primaryLabel,
+                secondaryLabel = e.secondaryLabel,
+                placeType = type,
+                stopLat = null,
+                stopLng = null,
+                lastUsedAtMillis = e.lastUsedAtMillis
+            )
+        }
+    }
+
+    override suspend fun getBackgroundSyncSummary(): com.hcmcbustracker.core.model.BackgroundSyncSummary {
+        val since24h = System.currentTimeMillis() - 24L * 60 * 60 * 1000L
+        val latest = database.backgroundSyncAuditDao().getLatest()
+        return com.hcmcbustracker.core.model.BackgroundSyncSummary(
+            requestsLast24h = database.backgroundSyncAuditDao().sumRequestsSince(since24h),
+            bytesLast24h = database.backgroundSyncAuditDao().sumBytesSince(since24h),
+            hourlyBudgetLimit = com.hcmcbustracker.core.network.polling.BackgroundBudgetLimiter.DEFAULT_HOURLY_CAP,
+            corridorSampleRows = database.corridorSpeedStatDao().count(),
+            headwaySampleRows = database.stopHeadwayStatDao().count(),
+            lastSeenVehicleRows = database.vehicleLastSeenDao().count(),
+            lastWorkerRunAtMillis = latest?.recordedAtMillis,
+            lastWorkerName = latest?.workerName
+        )
+    }
+
+    override suspend fun clearLocalAnalyticsData() {
+        database.corridorSpeedStatDao().clearAll()
+        database.stopHeadwayStatDao().clearAll()
+        database.vehicleLastSeenDao().clearAll()
+        database.backgroundSyncAuditDao().clearAll()
+    }
+
+    override suspend fun setAlertSoundVibration(soundEnabled: Boolean, vibrationEnabled: Boolean) {
+        prefs.edit()
+            .putBoolean("pref_alert_sound", soundEnabled)
+            .putBoolean("pref_alert_vibration", vibrationEnabled)
+            .apply()
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(
+            alertSoundEnabled = soundEnabled,
+            alertVibrationEnabled = vibrationEnabled
+        )
+    }
+
+    override suspend fun setQuietHours(enabled: Boolean, startHour: Int, endHour: Int) {
+        val s = startHour.coerceIn(0, 23)
+        val e = endHour.coerceIn(0, 23)
+        prefs.edit()
+            .putBoolean("pref_quiet_hours_enabled", enabled)
+            .putInt("pref_quiet_hours_start", s)
+            .putInt("pref_quiet_hours_end", e)
+            .apply()
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(
+            quietHoursEnabled = enabled,
+            quietHoursStartHour = s,
+            quietHoursEndHour = e
+        )
+    }
+
+    override suspend fun setWatchMaxDurationMinutes(minutes: Int) {
+        val safe = minutes.coerceIn(15, 90)
+        prefs.edit().putInt("pref_watch_max_duration_min", safe).apply()
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(watchMaxDurationMinutes = safe)
+    }
+
+    override suspend fun setBackgroundOptimization(enabled: Boolean, wifiOnlyStaticSync: Boolean) {
+        prefs.edit()
+            .putBoolean("pref_bg_optimization", enabled)
+            .putBoolean("pref_wifi_only_static_sync", wifiOnlyStaticSync)
+            .apply()
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(
+            backgroundOptimizationEnabled = enabled,
+            wifiOnlyStaticSync = wifiOnlyStaticSync
+        )
+        if (enabled) {
+            com.hcmcbustracker.core.database.worker.BackgroundWorkScheduler.scheduleAll(context, wifiOnlyStaticSync)
+        } else {
+            com.hcmcbustracker.core.database.worker.BackgroundWorkScheduler.cancelAllNetworkWorkers(context)
+        }
+    }
+
+    override suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean("pref_auto_check_updates", enabled).apply()
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(autoCheckUpdates = enabled)
+    }
+
+    override suspend fun setSkippedUpdateVersionCode(versionCode: Int) {
+        prefs.edit().putInt("pref_skipped_update_vc", versionCode).apply()
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(skippedUpdateVersionCode = versionCode)
+    }
+
+    override suspend fun toggleFavoriteRoutePair(pair: com.hcmcbustracker.core.model.FavoriteRoutePair) {
+        val current = _userPreferencesFlow.value.favoriteRoutePairs.toMutableList()
+        val removed = current.removeAll { it.pairKey == pair.pairKey }
+        if (!removed) {
+            current.add(0, pair)
+        }
+        val trimmed = current.take(12)
+        try {
+            prefs.edit().putString("pref_favorite_route_pairs", json.encodeToString(trimmed)).apply()
+        } catch (_: Exception) {}
+        _userPreferencesFlow.value = _userPreferencesFlow.value.copy(favoriteRoutePairs = trimmed)
+    }
+
     override suspend fun getTimetablesForRoute(routeId: Int): NetworkResult<List<com.hcmcbustracker.core.model.Timetable>> {
         return executeWithRetry {
             val dtos = apiService.getTimetableByRoute(routeId)
@@ -720,6 +1015,79 @@ class BusRepositoryImpl @Inject constructor(
             val dtos = apiService.getTripsByTimetable(routeId, timetableId)
             dtos.map { it.toDomain() }
         }
+    }
+
+    override suspend fun loadTransitStaticSnapshot(): TransitStaticSnapshot = withContext(Dispatchers.IO) {
+        if (routeDao.getRouteCount() == 0 || routeVariantDao.getVariantCount() == 0) {
+            ensureInitialStaticDatasetLoaded()
+        }
+        val metadata = staticDatasetMetadataDao.getMetadataOnce()
+        val routes = routeDao.getAllRoutesOnce().map { it.toDomain() }
+        val variants = routeVariantDao.getAllVariantsOnce().map { it.toDomain() }
+        val stops = busStopDao.getAllStopsOnce().map { it.toDomain() }
+        val links = busStopDao.getAllRouteStopRefsOnce().map { ref ->
+            RouteStopLink(
+                routeId = ref.routeId,
+                varId = ref.varId,
+                stopId = ref.stopId,
+                orderIndex = ref.orderIndex
+            )
+        }
+        val paths = routePathDao.getAllPathsOnce().map { it.toDomain(json) }
+        TransitStaticSnapshot(
+            datasetVersion = metadata?.datasetVersion.orEmpty(),
+            checksum = metadata?.checksum.orEmpty(),
+            routes = routes,
+            variants = variants,
+            stops = stops,
+            routeStopLinks = links,
+            paths = paths
+        )
+    }
+
+    override suspend fun getCachedOrFetchTimetables(
+        routeId: Int,
+        maxCacheAgeMs: Long
+    ): NetworkResult<List<com.hcmcbustracker.core.model.Timetable>> {
+        val now = System.currentTimeMillis()
+        val cached = timetableCacheDao.getTimetablesForRouteOnce(routeId)
+        if (cached.isNotEmpty() && cached.all { (now - it.cachedAtMillis) in 0L..maxCacheAgeMs }) {
+            return NetworkResult.Success(cached.map { it.toDomain() })
+        }
+        val networkResult = getTimetablesForRoute(routeId)
+        if (networkResult is NetworkResult.Success) {
+            val fetchedAt = System.currentTimeMillis()
+            database.withTransaction {
+                timetableCacheDao.clearTimetablesForRoute(routeId)
+                if (networkResult.data.isNotEmpty()) {
+                    timetableCacheDao.insertTimetables(networkResult.data.map { it.toCachedEntity(fetchedAt) })
+                }
+            }
+        }
+        return networkResult
+    }
+
+    override suspend fun getCachedOrFetchTrips(
+        routeId: Int,
+        timetableId: Int,
+        maxCacheAgeMs: Long
+    ): NetworkResult<List<com.hcmcbustracker.core.model.Trip>> {
+        val now = System.currentTimeMillis()
+        val cached = timetableCacheDao.getTripsForTimetableOnce(routeId, timetableId)
+        if (cached.isNotEmpty() && cached.all { (now - it.cachedAtMillis) in 0L..maxCacheAgeMs }) {
+            return NetworkResult.Success(cached.map { it.toDomain() })
+        }
+        val networkResult = getTripsForTimetable(routeId, timetableId)
+        if (networkResult is NetworkResult.Success) {
+            val fetchedAt = System.currentTimeMillis()
+            database.withTransaction {
+                timetableCacheDao.clearTripsForTimetable(routeId, timetableId)
+                if (networkResult.data.isNotEmpty()) {
+                    timetableCacheDao.insertTrips(networkResult.data.map { it.toCachedEntity(fetchedAt) })
+                }
+            }
+        }
+        return networkResult
     }
 
     /**

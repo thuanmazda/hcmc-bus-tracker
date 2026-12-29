@@ -73,6 +73,15 @@ interface BusStopDao {
     """)
     fun getStopsForRouteVar(routeId: Int, varId: Int): Flow<List<BusStopEntity>>
 
+    @Query("SELECT * FROM bus_stops")
+    suspend fun getAllStopsOnce(): List<BusStopEntity>
+
+    @Query("SELECT * FROM route_stop_cross_reference ORDER BY routeId ASC, varId ASC, orderIndex ASC")
+    suspend fun getAllRouteStopRefsOnce(): List<RouteStopCrossReference>
+
+    @Query("SELECT * FROM route_stop_cross_reference WHERE stopId = :stopId")
+    suspend fun getRouteVarsForStop(stopId: Int): List<RouteStopCrossReference>
+
     @Query("SELECT COUNT(*) FROM bus_stops")
     suspend fun getTotalStopCount(): Int
 

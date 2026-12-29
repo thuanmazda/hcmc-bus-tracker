@@ -1,6 +1,8 @@
 package com.hcmcbustracker.core.database.mapper
 
 import com.hcmcbustracker.core.database.entity.BusStopEntity
+import com.hcmcbustracker.core.database.entity.CachedTimetableEntity
+import com.hcmcbustracker.core.database.entity.CachedTripEntity
 import com.hcmcbustracker.core.database.entity.RouteEntity
 import com.hcmcbustracker.core.database.entity.RoutePathEntity
 import com.hcmcbustracker.core.database.entity.RouteVariantEntity
@@ -9,6 +11,8 @@ import com.hcmcbustracker.core.model.LatLngPoint
 import com.hcmcbustracker.core.model.Route
 import com.hcmcbustracker.core.model.RoutePath
 import com.hcmcbustracker.core.model.RouteVariant
+import com.hcmcbustracker.core.model.Timetable
+import com.hcmcbustracker.core.model.Trip
 import com.hcmcbustracker.core.model.VietnameseNormalizer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -150,5 +154,59 @@ fun RoutePath.toEntity(json: Json = Json): RoutePathEntity {
         latsJson = json.encodeToString(lats),
         lngsJson = json.encodeToString(lngs),
         pointCount = points.size
+    )
+}
+
+fun CachedTimetableEntity.toDomain(): Timetable {
+    return Timetable(
+        id = id,
+        routeId = routeId,
+        varId = varId,
+        varShortName = varShortName,
+        runningTime = runningTime.orEmpty(),
+        headway = headway.orEmpty(),
+        totalTrip = totalTrip ?: 0,
+        operationTime = operationTime.orEmpty(),
+        applyDates = applyDates.orEmpty(),
+        isCurrent = isCurrent
+    )
+}
+
+fun Timetable.toCachedEntity(cachedAtMillis: Long = System.currentTimeMillis()): CachedTimetableEntity {
+    return CachedTimetableEntity(
+        compositeKey = "${routeId}_${varId}_${id}",
+        id = id,
+        routeId = routeId,
+        varId = varId,
+        varShortName = varShortName,
+        runningTime = runningTime,
+        headway = headway,
+        totalTrip = totalTrip,
+        operationTime = operationTime,
+        applyDates = applyDates,
+        isCurrent = isCurrent,
+        cachedAtMillis = cachedAtMillis
+    )
+}
+
+fun CachedTripEntity.toDomain(): Trip {
+    return Trip(
+        id = id,
+        routeId = routeId,
+        timetableId = timetableId,
+        startTime = startTime,
+        endTime = endTime
+    )
+}
+
+fun Trip.toCachedEntity(cachedAtMillis: Long = System.currentTimeMillis()): CachedTripEntity {
+    return CachedTripEntity(
+        compositeKey = "${routeId}_${timetableId}_${id}",
+        id = id,
+        routeId = routeId,
+        timetableId = timetableId,
+        startTime = startTime,
+        endTime = endTime,
+        cachedAtMillis = cachedAtMillis
     )
 }

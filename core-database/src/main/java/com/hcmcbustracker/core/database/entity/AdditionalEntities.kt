@@ -91,3 +91,47 @@ data class StaticDatasetMetadataEntity(
         const val ACTIVE_ID = "ACTIVE_DATASET"
     }
 }
+
+/**
+ * Room-cached route timetable entry fetched from EBMS (`gettimetablebyroute`).
+ */
+@Entity(
+    tableName = "cached_timetables",
+    indices = [
+        Index(value = ["routeId"]),
+        Index(value = ["routeId", "varId"])
+    ]
+)
+data class CachedTimetableEntity(
+    @PrimaryKey val compositeKey: String,
+    val id: Int,
+    val routeId: Int,
+    val varId: Int,
+    val varShortName: String,
+    val runningTime: String?,
+    val headway: String?,
+    val totalTrip: Int?,
+    val operationTime: String?,
+    val applyDates: String?,
+    val isCurrent: Boolean,
+    val cachedAtMillis: Long
+)
+
+/**
+ * Room-cached trip departure/arrival row fetched from EBMS (`gettripsbytimetable`).
+ */
+@Entity(
+    tableName = "cached_trips",
+    indices = [
+        Index(value = ["routeId", "timetableId"])
+    ]
+)
+data class CachedTripEntity(
+    @PrimaryKey val compositeKey: String,
+    val id: Int,
+    val routeId: Int,
+    val timetableId: Int,
+    val startTime: String,
+    val endTime: String,
+    val cachedAtMillis: Long
+)

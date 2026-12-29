@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.hcmcbustracker.core.database.entity.BusStopEntity
+import com.hcmcbustracker.core.database.entity.CachedTimetableEntity
+import com.hcmcbustracker.core.database.entity.CachedTripEntity
 import com.hcmcbustracker.core.database.entity.FavoriteRouteEntity
 import com.hcmcbustracker.core.database.entity.FavoriteStopEntity
 import com.hcmcbustracker.core.database.entity.RouteEntity
@@ -27,6 +29,9 @@ interface RoutePathDao {
 
     @Query("SELECT * FROM route_paths WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getPathOnce(compositeKey: String): RoutePathEntity?
+
+    @Query("SELECT * FROM route_paths")
+    suspend fun getAllPathsOnce(): List<RoutePathEntity>
 
     @Query("SELECT COUNT(*) FROM route_paths")
     suspend fun getPathCount(): Int
@@ -105,4 +110,26 @@ interface StaticDatasetMetadataDao {
 
     @Query("SELECT * FROM static_dataset_metadata WHERE id = :id LIMIT 1")
     fun observeMetadata(id: String = StaticDatasetMetadataEntity.ACTIVE_ID): Flow<StaticDatasetMetadataEntity?>
+}
+
+@Dao
+interface TimetableCacheDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTimetables(items: List<CachedTimetableEntity>)
+
+    @Query("SELECT * FROM cached_timetables WHERE routeId = :routeId ORDER BY varId ASC, id ASC")
+    suspend fun getTimetablesForRouteOnce(routeId: Int): List<CachedTimetableEntity>
+
+    @Query("DELETE FROM cached_timetables WHERE routeId = :routeId")
+    suspend fun clearTimetablesForRoute(routeId: Int)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrips(items: List<CachedTripEntity>)
+
+    @Query("SELECT * FROM cached_trips WHERE routeId = :routeId AND timetableId = :timetableId ORDER BY startTime ASC, id ASC")
+    suspend fun getTripsForTimetableOnce(routeId: Int, timetableId: Int): List<CachedTripEntity>
+
+    @Query("DELETE FROM cached_trips WHERE routeId = :routeId AND timetableId = :timetableId")
+    suspend fun clearTripsForTimetable(routeId: Int, timetableId: Int)
 }

@@ -1,5 +1,6 @@
 package com.hcmcbustracker.core.designsystem.component
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -39,9 +40,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hcmcbustracker.core.designsystem.theme.BlueSecondary
+import com.hcmcbustracker.core.designsystem.theme.CardShape
 import com.hcmcbustracker.core.designsystem.theme.GreenPrimary
 import com.hcmcbustracker.core.designsystem.theme.OrangeAccent
 import com.hcmcbustracker.core.designsystem.theme.RedApproaching
+import com.hcmcbustracker.core.designsystem.theme.TransitDimens
+import com.hcmcbustracker.core.designsystem.theme.borderSubtle
 
 /**
  * Visual operating schedule chart for a transit route.
@@ -68,11 +72,15 @@ fun RouteOperatingHoursChart(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = CardShape,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        border = BorderStroke(
+            width = TransitDimens.CardBorderWidth,
+            color = MaterialTheme.colorScheme.borderSubtle
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationLow)
     ) {
         Column(
             modifier = Modifier

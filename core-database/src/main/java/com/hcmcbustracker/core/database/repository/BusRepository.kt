@@ -16,9 +16,34 @@ import com.hcmcbustracker.core.model.RouteVehicleTelemetry
 import com.hcmcbustracker.core.model.SearchHistoryItem
 import com.hcmcbustracker.core.model.SearchHistoryType
 import com.hcmcbustracker.core.model.StaticDatasetMetadata
+import com.hcmcbustracker.core.model.Timetable
+import com.hcmcbustracker.core.model.Trip
 import com.hcmcbustracker.core.model.UserPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+
+/**
+ * Ordered link associating a route variant with a bus stop in Room.
+ */
+data class RouteStopLink(
+    val routeId: Int,
+    val varId: Int,
+    val stopId: Int,
+    val orderIndex: Int
+)
+
+/**
+ * Consistent read-only snapshot of static transit data used by the routing graph builder.
+ */
+data class TransitStaticSnapshot(
+    val datasetVersion: String,
+    val checksum: String,
+    val routes: List<Route>,
+    val variants: List<RouteVariant>,
+    val stops: List<BusStop>,
+    val routeStopLinks: List<RouteStopLink>,
+    val paths: List<RoutePath>
+)
 
 /**
  * Single source of truth repository for public bus transit in HCMC.
@@ -73,10 +98,33 @@ interface BusRepository {
     ): Map<Pair<Int, Int>, NetworkResult<RouteVehicleAggregator.DeduplicationResult>> = emptyMap()
 
     // --- Phase 13: Timetable & Operating Hours ---
-    suspend fun getTimetablesForRoute(routeId: Int): NetworkResult<List<com.hcmcbustracker.core.model.Timetable>> =
+    suspend fun getTimetablesForRoute(routeId: Int): NetworkResult<List<Timetable>> =
         NetworkResult.Success(emptyList())
-    suspend fun getTripsForTimetable(routeId: Int, timetableId: Int): NetworkResult<List<com.hcmcbustracker.core.model.Trip>> =
+    suspend fun getTripsForTimetable(routeId: Int, timetableId: Int): NetworkResult<List<Trip>> =
         NetworkResult.Success(emptyList())
+
+    // --- Phase 1.2.0: Transit Graph Snapshot & Cached Schedule Access ---
+    suspend fun loadTransitStaticSnapshot(): TransitStaticSnapshot =
+        TransitStaticSnapshot(
+            datasetVersion = "",
+            checksum = "",
+            routes = emptyList(),
+            variants = emptyList(),
+            stops = emptyList(),
+            routeStopLinks = emptyList(),
+            paths = emptyList()
+        )
+
+    suspend fun getCachedOrFetchTimetables(
+        routeId: Int,
+        maxCacheAgeMs: Long = 24 * 60 * 60 * 1000L
+    ): NetworkResult<List<Timetable>> = getTimetablesForRoute(routeId)
+
+    suspend fun getCachedOrFetchTrips(
+        routeId: Int,
+        timetableId: Int,
+        maxCacheAgeMs: Long = 24 * 60 * 60 * 1000L
+    ): NetworkResult<List<Trip>> = getTripsForTimetable(routeId, timetableId)
 
     // --- Phase 13: License Plate Fleet Lookup ---
     fun searchActiveVehiclesByPlate(query: String): List<com.hcmcbustracker.core.model.ActiveVehicleSummary> =
@@ -108,4 +156,37 @@ interface BusRepository {
     suspend fun setArrivalAlertThresholds(timeMinutes: Int, distanceMeters: Double)
     suspend fun toggleStopNotification(stopId: Int, enabled: Boolean)
     suspend fun clearCache()
+
+    // --- v1.2.1 (Room v5): Passive Analytics, Last-Known Vehicles, Watches & Recent Places ---
+    suspend fun getCorridorSpeedPrior(
+        routeId: Int,
+        varId: Int,
+        timeBucket: com.hcmcbustracker.core.model.TimeBucket,
+        isWeekend: Boolean,
+        minSamples: Int = 5
+    ): Double? = null
+
+    suspend fun getVehicleLastSeen(plateNumber: String): com.hcmcbustracker.core.model.VehicleLastSeen? = null
+    fun observeVehicleLastSeen(plateNumber: String): Flow<com.hcmcbustracker.core.model.VehicleLastSeen?> = emptyFlow()
+
+    fun observeArrivalWatchConfigs(): Flow<List<com.hcmcbustracker.core.model.ArrivalWatchConfig>> = emptyFlow()
+    suspend fun saveArrivalWatchConfig(config: com.hcmcbustracker.core.model.ArrivalWatchConfig) {}
+    suspend fun deleteArrivalWatchConfig(watchId: String) {}
+
+    fun observeRecentPlaces(limit: Int = 20): Flow<List<com.hcmcbustracker.core.model.RecentPlace>> = emptyFlow()
+    suspend fun saveRecentPlace(place: com.hcmcbustracker.core.model.RecentPlace) {}
+    suspend fun deleteRecentPlace(placeKey: String) {}
+    suspend fun getPinnedPlace(type: com.hcmcbustracker.core.model.RecentPlaceType): com.hcmcbustracker.core.model.RecentPlace? = null
+
+    suspend fun getBackgroundSyncSummary(): com.hcmcbustracker.core.model.BackgroundSyncSummary =
+        com.hcmcbustracker.core.model.BackgroundSyncSummary()
+    suspend fun clearLocalAnalyticsData() {}
+
+    suspend fun setAlertSoundVibration(soundEnabled: Boolean, vibrationEnabled: Boolean) {}
+    suspend fun setQuietHours(enabled: Boolean, startHour: Int, endHour: Int) {}
+    suspend fun setWatchMaxDurationMinutes(minutes: Int) {}
+    suspend fun setBackgroundOptimization(enabled: Boolean, wifiOnlyStaticSync: Boolean) {}
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {}
+    suspend fun setSkippedUpdateVersionCode(versionCode: Int) {}
+    suspend fun toggleFavoriteRoutePair(pair: com.hcmcbustracker.core.model.FavoriteRoutePair) {}
 }

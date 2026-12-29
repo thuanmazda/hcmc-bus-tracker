@@ -8,6 +8,7 @@ import com.hcmcbustracker.core.model.BusStop
 import com.hcmcbustracker.core.model.PositionCompensationConfig
 import com.hcmcbustracker.core.model.Prediction
 import com.hcmcbustracker.core.model.PredictionFeedStatus
+import com.hcmcbustracker.core.model.Route
 import com.hcmcbustracker.core.network.monitor.NetworkMonitor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -15,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -37,7 +39,8 @@ data class PredictionUiState(
     val errorMessage: String? = null,
     val isRefreshing: Boolean = false,
     val consecutiveFailures: Int = 0,
-    val isGpsTimestampUnchanged: Boolean = false
+    val isGpsTimestampUnchanged: Boolean = false,
+    val routeMetadataById: Map<Int, Route> = emptyMap()
 ) {
     val isLoading: Boolean get() = status == PredictionFeedStatus.LOADING || isRefreshing
     val isLive: Boolean get() = status == PredictionFeedStatus.LIVE
@@ -72,6 +75,7 @@ class PredictionViewModel @Inject constructor(
     private val _expandedNextStops = MutableStateFlow<Map<String, List<Prediction>>>(emptyMap())
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _isGpsTimestampUnchanged = MutableStateFlow(false)
+    private val _routeMetadataById = MutableStateFlow<Map<Int, Route>>(emptyMap())
 
     private var basePollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
     private var lastRetryAfterMs: Long? = null
@@ -112,7 +116,8 @@ class PredictionViewModel @Inject constructor(
         pollingStatusFlow,
         _isRefreshing,
         _consecutiveFailures,
-        _isGpsTimestampUnchanged
+        _isGpsTimestampUnchanged,
+        _routeMetadataById
     ) { args: Array<Any?> ->
         val stop = args[0] as? BusStop
         @Suppress("UNCHECKED_CAST")
@@ -123,6 +128,8 @@ class PredictionViewModel @Inject constructor(
         val refreshing = args[4] as? Boolean ?: false
         val failures = args[5] as? Int ?: 0
         val unchanged = args[6] as? Boolean ?: false
+        @Suppress("UNCHECKED_CAST")
+        val routeMetadata = args[7] as? Map<Int, Route> ?: emptyMap()
 
         val status = triple.first
         val secondsAgo = triple.second
@@ -142,7 +149,8 @@ class PredictionViewModel @Inject constructor(
             errorMessage = error,
             isRefreshing = refreshing,
             consecutiveFailures = failures,
-            isGpsTimestampUnchanged = unchanged
+            isGpsTimestampUnchanged = unchanged,
+            routeMetadataById = routeMetadata
         )
     }.stateIn(
         scope = viewModelScope,
@@ -164,6 +172,14 @@ class PredictionViewModel @Inject constructor(
             repository.getUserPreferences().collect { prefs ->
                 basePollIntervalMs = (prefs.pollingIntervalSeconds * 1000L).coerceIn(MIN_POLL_INTERVAL_MS, MAX_BACKOFF_INTERVAL_MS)
             }
+        }
+        // Observe real route metadata (operating hours & ticket text) strictly from Room
+        viewModelScope.launch {
+            repository.getAllRoutes()
+                .catch { emit(emptyList()) }
+                .collect { routes ->
+                    _routeMetadataById.value = routes.associateBy { it.id }
+                }
         }
     }
 

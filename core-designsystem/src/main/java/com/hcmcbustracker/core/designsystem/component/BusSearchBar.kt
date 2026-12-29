@@ -29,14 +29,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.hcmcbustracker.core.designsystem.theme.CardShape
 import com.hcmcbustracker.core.designsystem.theme.HcmcBusTrackerTheme
+import com.hcmcbustracker.core.designsystem.theme.PillShape
 import com.hcmcbustracker.core.designsystem.theme.TransitDimens
 import com.hcmcbustracker.core.designsystem.theme.borderSubtle
 
 /**
- * Modern search input field styled after Apple Maps search bars.
- * Features crisp hairline borders, high touch target accessibility, and trailing action slots.
+ * Floating search capsule — Saigon Transit 3.0 (MultiGo-inspired outdoor-first input).
  */
 @Composable
 fun BusSearchBar(
@@ -58,13 +57,13 @@ fun BusSearchBar(
                 if (onClick != null) Modifier.clickable(onClick = onClick)
                 else Modifier
             ),
-        shape = CardShape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = PillShape,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = TransitDimens.CardBorderWidth,
             color = MaterialTheme.colorScheme.borderSubtle
         ),
-        tonalElevation = TransitDimens.ElevationLow
+        shadowElevation = TransitDimens.ElevationMedium
     ) {
         Row(
             modifier = Modifier
@@ -75,7 +74,7 @@ fun BusSearchBar(
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "Tìm kiếm",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(TransitDimens.IconMd)
             )
 
@@ -91,7 +90,7 @@ fun BusSearchBar(
                     Text(
                         text = placeholder,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                         ),
                         maxLines = 1
                     )
@@ -121,15 +120,15 @@ fun BusSearchBar(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(TransitDimens.RadiusPill),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f),
-                        modifier = Modifier.size(20.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f),
+                        modifier = Modifier.size(22.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Clear,
                                 contentDescription = "Xóa nội dung",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }

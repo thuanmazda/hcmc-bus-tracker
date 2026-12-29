@@ -69,10 +69,12 @@ data class CoachIconSpec(
     val freshTier: CoachFreshTier,
     val statusBadge: CoachStatusBadge,
     val hasHeading: Boolean,
-    val isPredictedOrInterpolated: Boolean
+    val isPredictedOrInterpolated: Boolean,
+    val dualSlot: Int = 0
 ) {
     fun toIconId(): String {
-        return "hcmc-coach-${isSelected}-${freshTier.name}-${statusBadge.name}-${hasHeading}-${isPredictedOrInterpolated}"
+        val base = "hcmc-coach-${isSelected}-${freshTier.name}-${statusBadge.name}-${hasHeading}-${isPredictedOrInterpolated}"
+        return if (dualSlot in 1..2) "$base-slot$dualSlot" else base
     }
 }
 
@@ -112,10 +114,12 @@ data class LabelIconSpec(
     val text: String,
     val tier: LabelZoomTier,
     val isSelected: Boolean,
-    val isStale: Boolean
+    val isStale: Boolean,
+    val dualSlot: Int = 0
 ) {
     fun toIconId(): String {
-        return "hcmc-lbl-${tier.name}-${text}-${isSelected}-${isStale}"
+        val base = "hcmc-lbl-${tier.name}-${text}-${isSelected}-${isStale}"
+        return if (dualSlot in 1..2) "$base-slot$dualSlot" else base
     }
 }
 
@@ -229,15 +233,23 @@ class VehicleMarkerBitmapFactory(
         val cx = dpToPxF(geom.cxDp)
         val cy = dpToPxF(geom.cyDp)
 
-        // 1. Selected 60dp Amber Halo Ring (outer diameter ~58.8 dp within 56-62 dp)
+        // 1. Selected Halo Ring (Slot 1 Emerald, Slot 2 Sapphire, Single Amber)
         if (spec.isSelected) {
             val haloRadius = dpToPxF(geom.haloRadiusDp)
             val haloFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(62, 245, 158, 11)
+                color = when (spec.dualSlot) {
+                    1 -> Color.argb(66, 0, 168, 107)
+                    2 -> Color.argb(66, 37, 99, 235)
+                    else -> Color.argb(62, 245, 158, 11)
+                }
                 style = Paint.Style.FILL
             }
             val haloBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#F59E0B")
+                color = when (spec.dualSlot) {
+                    1 -> Color.parseColor("#00A86B")
+                    2 -> Color.parseColor("#2563EB")
+                    else -> Color.parseColor("#F59E0B")
+                }
                 style = Paint.Style.STROKE
                 strokeWidth = dpToPxF(geom.haloStrokeDp)
             }
@@ -253,16 +265,25 @@ class VehicleMarkerBitmapFactory(
 
         // Colors: cohesive, high outdoor contrast without visual clutter
         val coachFillColor = when {
+            spec.freshTier == CoachFreshTier.STALE_OR_HELD && spec.dualSlot != 0 -> Color.parseColor("#64748B")
+            spec.dualSlot == 1 -> Color.parseColor("#00A86B")
+            spec.dualSlot == 2 -> Color.parseColor("#2563EB")
             spec.isSelected -> Color.parseColor("#D32F2F")
             spec.freshTier == CoachFreshTier.STALE_OR_HELD -> Color.parseColor("#64748B")
             else -> Color.parseColor("#00796B")
         }
         val windshieldColor = when {
+            spec.freshTier == CoachFreshTier.STALE_OR_HELD && spec.dualSlot != 0 -> Color.parseColor("#CBD5E1")
+            spec.dualSlot == 1 -> Color.parseColor("#A7F3D0")
+            spec.dualSlot == 2 -> Color.parseColor("#BFDBFE")
             spec.isSelected -> Color.parseColor("#FECACA")
             spec.freshTier == CoachFreshTier.STALE_OR_HELD -> Color.parseColor("#CBD5E1")
             else -> Color.parseColor("#B2DFDB")
         }
         val roofDetailColor = when {
+            spec.freshTier == CoachFreshTier.STALE_OR_HELD && spec.dualSlot != 0 -> Color.parseColor("#475569")
+            spec.dualSlot == 1 -> Color.parseColor("#065F46")
+            spec.dualSlot == 2 -> Color.parseColor("#1E3A8A")
             spec.isSelected -> Color.parseColor("#7F1D1D")
             spec.freshTier == CoachFreshTier.STALE_OR_HELD -> Color.parseColor("#475569")
             else -> Color.parseColor("#004D40")
@@ -389,7 +410,43 @@ class VehicleMarkerBitmapFactory(
         // Subtle forward projection cue arc or badge for non-standard status/freshness
         drawCornerStatusBadge(canvas, cx + halfW + dpToPxF(1.0f), cy - halfH + dpToPxF(1.5f), spec)
 
+        // Top-left numbered badge ("1" or "2") when pinned to Dual Vehicle Tracking
+        if (spec.dualSlot in 1..2) {
+            drawDualSlotBadge(canvas, cx - halfW - dpToPxF(1.0f), cy - halfH + dpToPxF(1.5f), spec.dualSlot)
+        }
+
         return bitmap
+    }
+
+    private fun drawDualSlotBadge(
+        canvas: Canvas,
+        bx: Float,
+        by: Float,
+        slotIndex: Int
+    ) {
+        val r = dpToPxF(6.0f)
+        val badgeColor = if (slotIndex == 1) Color.parseColor("#00A86B") else Color.parseColor("#2563EB")
+        val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(bx, by, r + dpToPxF(1.3f), whitePaint)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = badgeColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(bx, by, r, bgPaint)
+
+        val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dpToPxF(8.2f)
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = txtPaint.fontMetrics
+        val ty = by - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(slotIndex.toString(), bx, ty, txtPaint)
     }
 
     private fun drawCornerStatusBadge(
@@ -470,7 +527,12 @@ class VehicleMarkerBitmapFactory(
     }
 
     private fun renderLabelBitmap(spec: LabelIconSpec): Bitmap {
-        val text = spec.text.ifBlank { "BUS" }
+        val baseText = spec.text.ifBlank { "BUS" }
+        val text = when (spec.dualSlot) {
+            1 -> "1 · $baseText"
+            2 -> "2 · $baseText"
+            else -> baseText
+        }
         val textDp = when {
             spec.isSelected -> 11.5f
             spec.tier == LabelZoomTier.SHORT -> 9.8f
@@ -519,6 +581,8 @@ class VehicleMarkerBitmapFactory(
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = when {
+                spec.dualSlot == 1 -> Color.parseColor("#065F46")
+                spec.dualSlot == 2 -> Color.parseColor("#1E3A8A")
                 spec.isSelected -> Color.parseColor("#B71C1C")
                 spec.isStale -> Color.parseColor("#475569")
                 else -> Color.parseColor("#1E293B")
@@ -528,7 +592,12 @@ class VehicleMarkerBitmapFactory(
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (spec.isSelected) Color.parseColor("#FBBF24") else Color.WHITE
+            color = when {
+                spec.dualSlot == 1 -> Color.parseColor("#34D399")
+                spec.dualSlot == 2 -> Color.parseColor("#60A5FA")
+                spec.isSelected -> Color.parseColor("#FBBF24")
+                else -> Color.WHITE
+            }
             style = Paint.Style.STROKE
             strokeWidth = dpToPxF(if (spec.isSelected) 2.0f else 1.5f)
         }

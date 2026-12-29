@@ -24,6 +24,9 @@ interface RouteDao {
     @Query("SELECT * FROM routes ORDER BY CAST(routeNo AS INTEGER) ASC, routeNo ASC")
     fun getAllRoutes(): Flow<List<RouteEntity>>
 
+    @Query("SELECT * FROM routes")
+    suspend fun getAllRoutesOnce(): List<RouteEntity>
+
     @Query("SELECT * FROM routes WHERE id = :routeId LIMIT 1")
     fun getRouteById(routeId: Int): Flow<RouteEntity?>
 
@@ -62,6 +65,12 @@ interface RouteVariantDao {
 
     @Query("SELECT * FROM route_variants WHERE id = :varId LIMIT 1")
     fun getVariantById(varId: Int): Flow<RouteVariantEntity?>
+
+    @Query("SELECT * FROM route_variants WHERE routeId = :routeId AND id = :varId LIMIT 1")
+    suspend fun getVariantByRouteAndId(routeId: Int, varId: Int): RouteVariantEntity?
+
+    @Query("SELECT * FROM route_variants")
+    suspend fun getAllVariantsOnce(): List<RouteVariantEntity>
 
     @Query("SELECT COUNT(*) FROM route_variants")
     suspend fun getVariantCount(): Int

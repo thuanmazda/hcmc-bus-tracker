@@ -1,6 +1,9 @@
 package com.hcmcbustracker.feature.map.render
 
 import android.graphics.Color as AndroidColor
+import com.hcmcbustracker.feature.map.util.CompareMapGeoJsonBundle
+import com.hcmcbustracker.feature.map.util.CompareMapGeoJsonConverter
+import com.hcmcbustracker.feature.map.util.JourneyMapGeoJsonBundle
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
@@ -13,6 +16,7 @@ import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+
 
 /**
  * Target Z-order placement computed by [MapLayerManager] before instantiating MapLibre native layers.
@@ -140,6 +144,7 @@ object MapLayerManager {
     const val USER_LOCATION_SOURCE_ID = "hcmc-user-location-source"
     const val USER_LOCATION_ACCURACY_LAYER_ID = "hcmc-user-location-accuracy-layer"
     const val USER_LOCATION_LAYER_ID = "hcmc-user-location-layer"
+
     const val USER_BLUE_DOT_ICON_ID = "hcmc-user-blue-dot"
 
     const val VEHICLE_SOURCE_ID = "hcmc-vehicle-source"
@@ -147,6 +152,36 @@ object MapLayerManager {
     const val VEHICLE_SELECTED_LAYER_ID = "hcmc-vehicle-selected-layer"
     const val VEHICLE_LABEL_LAYER_ID = "hcmc-vehicle-label-layer"
 
+    // ---- Feature E (v1.2.0): A-to-B Journey Planner overlay ----
+    const val JOURNEY_ALT_SOURCE_ID = "hcmc-journey-alt-source"
+    const val JOURNEY_ALT_ROUTE_LAYER_ID = "hcmc-journey-alt-route-layer"
+    const val JOURNEY_WALK_SOURCE_ID = "hcmc-journey-walk-source"
+    const val JOURNEY_WALK_LAYER_ID = "hcmc-journey-walk-layer"
+    const val JOURNEY_BUS_SOURCE_ID = "hcmc-journey-bus-source"
+    const val JOURNEY_BUS_CASING_LAYER_ID = "hcmc-journey-bus-casing-layer"
+    const val JOURNEY_BUS_LAYER_ID = "hcmc-journey-bus-layer"
+    const val JOURNEY_MARKERS_SOURCE_ID = "hcmc-journey-markers-source"
+    const val JOURNEY_MARKERS_LAYER_ID = "hcmc-journey-markers-layer"
+
+    // ---- Feature F (v1.2.0): Compare Routes dual-route overlay ----
+    const val COMPARE_ROUTE_A_SOURCE_ID = "hcmc-compare-route-a-source"
+    const val COMPARE_ROUTE_A_CASING_LAYER_ID = "hcmc-compare-route-a-casing-layer"
+    const val COMPARE_ROUTE_A_LAYER_ID = "hcmc-compare-route-a-layer"
+    const val COMPARE_ROUTE_B_SOURCE_ID = "hcmc-compare-route-b-source"
+    const val COMPARE_ROUTE_B_CASING_LAYER_ID = "hcmc-compare-route-b-casing-layer"
+    const val COMPARE_ROUTE_B_LAYER_ID = "hcmc-compare-route-b-layer"
+    const val COMPARE_SHARED_CORRIDOR_SOURCE_ID = "hcmc-compare-shared-corridor-source"
+    const val COMPARE_SHARED_CORRIDOR_LAYER_ID = "hcmc-compare-shared-corridor-layer"
+    const val COMPARE_STOPS_SOURCE_ID = "hcmc-compare-stops-source"
+    const val COMPARE_STOP_SHARED_LAYER_ID = "hcmc-compare-stop-shared-layer"
+    const val COMPARE_STOP_UNIQUE_A_LAYER_ID = "hcmc-compare-stop-unique-a-layer"
+    const val COMPARE_STOP_UNIQUE_B_LAYER_ID = "hcmc-compare-stop-unique-b-layer"
+
+    /**
+     * Non-journey, non-compare z-order (11 layers) exactly as produced by the classic
+     * route + stops + vehicles + user-location render pipeline. `MapLayerManagerTest`
+     * asserts exact list equality against this order.
+     */
     val CANONICAL_LAYER_ORDER: List<String> = listOf(
         ROUTE_CASING_LAYER_ID,
         ROUTE_LAYER_ID,
@@ -162,22 +197,51 @@ object MapLayerManager {
     )
 
     /**
-     * Resolves the canonical Z-anchor relative to layers currently registered in [ops].
+     * Full 24-layer bottom-to-top order, including Compare Routes and Journey Planner
+     * overlays. Compare geometry sits above plain route geometry but below stops and
+     * vehicles so that live vehicles remain the topmost dynamic layer.
      */
+    val FULL_LAYER_ORDER: List<String> = listOf(
+        ROUTE_CASING_LAYER_ID,
+        ROUTE_LAYER_ID,
+        COMPARE_ROUTE_A_CASING_LAYER_ID,
+        COMPARE_ROUTE_A_LAYER_ID,
+        COMPARE_ROUTE_B_CASING_LAYER_ID,
+        COMPARE_ROUTE_B_LAYER_ID,
+        COMPARE_SHARED_CORRIDOR_LAYER_ID,
+        JOURNEY_ALT_ROUTE_LAYER_ID,
+        JOURNEY_WALK_LAYER_ID,
+        JOURNEY_BUS_CASING_LAYER_ID,
+        JOURNEY_BUS_LAYER_ID,
+        STOP_CLUSTER_LAYER_ID,
+        STOPS_LAYER_ID,
+        TERMINAL_STOPS_LAYER_ID,
+        COMPARE_STOP_SHARED_LAYER_ID,
+        COMPARE_STOP_UNIQUE_A_LAYER_ID,
+        COMPARE_STOP_UNIQUE_B_LAYER_ID,
+        SELECTED_STOP_LAYER_ID,
+        JOURNEY_MARKERS_LAYER_ID,
+        USER_LOCATION_ACCURACY_LAYER_ID,
+        VEHICLE_NORMAL_LAYER_ID,
+        VEHICLE_SELECTED_LAYER_ID,
+        VEHICLE_LABEL_LAYER_ID,
+        USER_LOCATION_LAYER_ID
+    )
+
     fun resolveAnchor(ops: StyleLayerOperations, layerId: String): LayerAnchor {
-        val targetIdx = CANONICAL_LAYER_ORDER.indexOf(layerId)
+        val targetIdx = FULL_LAYER_ORDER.indexOf(layerId)
         if (targetIdx < 0) return LayerAnchor.Top
 
         // Nearest existing layer strictly ABOVE targetIdx -> insert immediately below it
-        for (upperIdx in (targetIdx + 1) until CANONICAL_LAYER_ORDER.size) {
-            val upperId = CANONICAL_LAYER_ORDER[upperIdx]
+        for (upperIdx in (targetIdx + 1) until FULL_LAYER_ORDER.size) {
+            val upperId = FULL_LAYER_ORDER[upperIdx]
             if (ops.hasLayer(upperId)) {
                 return LayerAnchor.Below(upperId)
             }
         }
         // Otherwise nearest existing layer strictly BELOW targetIdx -> insert immediately above it
         for (lowerIdx in (targetIdx - 1) downTo 0) {
-            val lowerId = CANONICAL_LAYER_ORDER[lowerIdx]
+            val lowerId = FULL_LAYER_ORDER[lowerIdx]
             if (ops.hasLayer(lowerId)) {
                 return LayerAnchor.Above(lowerId)
             }
@@ -201,11 +265,12 @@ object MapLayerManager {
             ops.removeSource(ROUTE_SOURCE_ID)
             return
         }
+        // Direction is communicated in the UI, so both directions stay in the brand ramp:
+        // outbound is deep indigo, inbound a lighter indigo rather than a second hue.
+        val innerHex = if (isOutbound) MapPalette.ROUTE_INNER else MapPalette.ROUTE_INNER_INBOUND
+        val casingHex = if (isOutbound) MapPalette.ROUTE_CASING else MapPalette.ROUTE_CASING_INBOUND
 
-        val innerHex = if (isOutbound) "#00897B" else "#E64A19"
-        val casingHex = if (isOutbound) "#004D40" else "#BF360C"
         val fc = FeatureCollection.fromFeature(feature)
-
         if (ops.hasSource(ROUTE_SOURCE_ID)) {
             ops.updateSourceGeoJson(ROUTE_SOURCE_ID, fc)
         } else {
@@ -316,7 +381,7 @@ object MapLayerManager {
             CircleLayer(STOPS_LAYER_ID, STOPS_SOURCE_ID).apply {
                 setFilter(Expression.not(Expression.has("point_count")))
                 setProperties(
-                    PropertyFactory.circleColor(AndroidColor.parseColor("#1976D2")),
+                    PropertyFactory.circleColor(AndroidColor.parseColor(MapPalette.STOP_FILL)),
                     PropertyFactory.circleRadius(4.5f),
                     PropertyFactory.circleStrokeColor(AndroidColor.WHITE),
                     PropertyFactory.circleStrokeWidth(1.8f),
@@ -337,7 +402,7 @@ object MapLayerManager {
                     )
                 )
                 setProperties(
-                    PropertyFactory.circleColor(AndroidColor.parseColor("#2E7D32")),
+                    PropertyFactory.circleColor(AndroidColor.parseColor(MapPalette.TERMINAL_FILL)),
                     PropertyFactory.circleRadius(6.5f),
                     PropertyFactory.circleStrokeColor(AndroidColor.WHITE),
                     PropertyFactory.circleStrokeWidth(2.2f)
@@ -354,7 +419,7 @@ object MapLayerManager {
                     )
                 )
                 setProperties(
-                    PropertyFactory.circleColor(AndroidColor.parseColor("#FF8F00")),
+                    PropertyFactory.circleColor(AndroidColor.parseColor(MapPalette.SELECTED_STOP_FILL)),
                     PropertyFactory.circleRadius(8.5f),
                     PropertyFactory.circleStrokeColor(AndroidColor.WHITE),
                     PropertyFactory.circleStrokeWidth(2.8f)
@@ -388,7 +453,7 @@ object MapLayerManager {
         addLayerAnchored(ops, USER_LOCATION_ACCURACY_LAYER_ID) {
             CircleLayer(USER_LOCATION_ACCURACY_LAYER_ID, USER_LOCATION_SOURCE_ID).apply {
                 setProperties(
-                    PropertyFactory.circleColor(AndroidColor.parseColor("#4285F4")),
+                    PropertyFactory.circleColor(AndroidColor.parseColor(MapPalette.USER_LOCATION)),
                     PropertyFactory.circleOpacity(
                         Expression.switchCase(
                             Expression.get("has_accuracy"),
@@ -396,7 +461,7 @@ object MapLayerManager {
                             Expression.literal(0.0f)
                         )
                     ),
-                    PropertyFactory.circleStrokeColor(AndroidColor.parseColor("#4285F4")),
+                    PropertyFactory.circleStrokeColor(AndroidColor.parseColor(MapPalette.USER_LOCATION)),
                     PropertyFactory.circleStrokeWidth(
                         Expression.switchCase(
                             Expression.get("has_accuracy"),
@@ -465,7 +530,7 @@ object MapLayerManager {
                 )
                 val isPred = snap.positionSource != com.hcmcbustracker.core.model.PositionSource.HELD_AT_LAST_VALID_GPS
                 pendingImages[snap.coachIconId] = bitmapFactory.getOrCreateCoachBitmap(
-                    CoachIconSpec(snap.isSelected, freshTier, badge, snap.hasValidHeading, isPred)
+                    CoachIconSpec(snap.isSelected, freshTier, badge, snap.hasValidHeading, isPred, snap.dualSlot)
                 )
             }
             val isStale = VehicleMarkerBitmapFactory.mapFreshTier(
@@ -479,7 +544,8 @@ object MapLayerManager {
                         text = VehicleMarkerBitmapFactory.formatShortPlate(snap.formattedPlate),
                         tier = LabelZoomTier.SHORT,
                         isSelected = snap.isSelected,
-                        isStale = isStale
+                        isStale = isStale,
+                        dualSlot = snap.dualSlot
                     )
                 )
             }
@@ -489,7 +555,8 @@ object MapLayerManager {
                         text = snap.formattedPlate,
                         tier = LabelZoomTier.FULL,
                         isSelected = snap.isSelected,
-                        isStale = isStale
+                        isStale = isStale,
+                        dualSlot = snap.dualSlot
                     )
                 )
             }
@@ -561,6 +628,8 @@ object MapLayerManager {
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_TOP),
                     PropertyFactory.iconOffset(
                         Expression.switchCase(
+                            Expression.eq(Expression.get("dual_slot"), Expression.literal(2)),
+                            Expression.literal(arrayOf(0f, -VehicleMapRenderConfig.LABEL_SELECTED_OFFSET_Y_DP - 20f)),
                             Expression.eq(Expression.get("is_selected"), Expression.literal(true)),
                             Expression.literal(arrayOf(0f, VehicleMapRenderConfig.LABEL_SELECTED_OFFSET_Y_DP)),
                             Expression.literal(arrayOf(0f, VehicleMapRenderConfig.LABEL_NORMAL_OFFSET_Y_DP))
@@ -608,5 +677,380 @@ object MapLayerManager {
             lastCanonicalIdx = idx
         }
         return true
+    }
+
+    /**
+     * Verifies whether [presentLayerIds] strictly respect [FULL_LAYER_ORDER] including Journey overlays.
+     */
+    fun isFullCanonicalOrderPreserved(presentLayerIds: List<String>): Boolean {
+        var lastIdx = -1
+        for (id in presentLayerIds) {
+            val idx = FULL_LAYER_ORDER.indexOf(id)
+            if (idx < 0) continue
+            if (idx < lastIdx) return false
+            lastIdx = idx
+        }
+        return true
+    }
+
+    fun applyJourneyOverlay(
+        ops: StyleLayerOperations,
+        bundle: JourneyMapGeoJsonBundle?
+    ) {
+        if (bundle == null) {
+            ops.removeLayer(JOURNEY_MARKERS_LAYER_ID)
+            ops.removeSource(JOURNEY_MARKERS_SOURCE_ID)
+            ops.removeLayer(JOURNEY_BUS_LAYER_ID)
+            ops.removeLayer(JOURNEY_BUS_CASING_LAYER_ID)
+            ops.removeSource(JOURNEY_BUS_SOURCE_ID)
+            ops.removeLayer(JOURNEY_WALK_LAYER_ID)
+            ops.removeSource(JOURNEY_WALK_SOURCE_ID)
+            ops.removeLayer(JOURNEY_ALT_ROUTE_LAYER_ID)
+            ops.removeSource(JOURNEY_ALT_SOURCE_ID)
+            return
+        }
+
+        // 1. Alternative routes translucent outline
+        val hasAlts = !bundle.altRoutesFc.features().isNullOrEmpty()
+        if (hasAlts) {
+            if (ops.hasSource(JOURNEY_ALT_SOURCE_ID)) {
+                ops.updateSourceGeoJson(JOURNEY_ALT_SOURCE_ID, bundle.altRoutesFc)
+            } else {
+                ops.addGeoJsonSource(JOURNEY_ALT_SOURCE_ID, bundle.altRoutesFc)
+            }
+            addLayerAnchored(ops, JOURNEY_ALT_ROUTE_LAYER_ID) {
+                LineLayer(JOURNEY_ALT_ROUTE_LAYER_ID, JOURNEY_ALT_SOURCE_ID).apply {
+                    setProperties(
+                        PropertyFactory.lineColor(AndroidColor.parseColor(MapPalette.JOURNEY_ALT)),
+                        PropertyFactory.lineWidth(4.0f),
+                        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                        PropertyFactory.lineOpacity(0.42f)
+                    )
+                }
+            }
+        } else {
+            ops.removeLayer(JOURNEY_ALT_ROUTE_LAYER_ID)
+            ops.removeSource(JOURNEY_ALT_SOURCE_ID)
+        }
+
+        // 2. Dashed walking legs
+        val hasWalks = !bundle.walkFc.features().isNullOrEmpty()
+        if (hasWalks) {
+            if (ops.hasSource(JOURNEY_WALK_SOURCE_ID)) {
+                ops.updateSourceGeoJson(JOURNEY_WALK_SOURCE_ID, bundle.walkFc)
+            } else {
+                ops.addGeoJsonSource(JOURNEY_WALK_SOURCE_ID, bundle.walkFc)
+            }
+            addLayerAnchored(ops, JOURNEY_WALK_LAYER_ID) {
+                LineLayer(JOURNEY_WALK_LAYER_ID, JOURNEY_WALK_SOURCE_ID).apply {
+                    setProperties(
+                        PropertyFactory.lineColor(AndroidColor.parseColor(MapPalette.JOURNEY_WALK)),
+                        PropertyFactory.lineWidth(
+                            Expression.switchCase(
+                                Expression.eq(Expression.get("is_active"), Expression.literal(true)),
+                                Expression.literal(5.0f),
+                                Expression.literal(3.8f)
+                            )
+                        ),
+                        PropertyFactory.lineDasharray(arrayOf(2.2f, 1.8f)),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                        PropertyFactory.lineOpacity(0.92f)
+                    )
+                }
+            }
+        } else {
+            ops.removeLayer(JOURNEY_WALK_LAYER_ID)
+            ops.removeSource(JOURNEY_WALK_SOURCE_ID)
+        }
+
+        // 3. Solid route-colored bus legs
+        val hasBus = !bundle.busFc.features().isNullOrEmpty()
+        if (hasBus) {
+            if (ops.hasSource(JOURNEY_BUS_SOURCE_ID)) {
+                ops.updateSourceGeoJson(JOURNEY_BUS_SOURCE_ID, bundle.busFc)
+            } else {
+                ops.addGeoJsonSource(JOURNEY_BUS_SOURCE_ID, bundle.busFc)
+            }
+            addLayerAnchored(ops, JOURNEY_BUS_CASING_LAYER_ID) {
+                LineLayer(JOURNEY_BUS_CASING_LAYER_ID, JOURNEY_BUS_SOURCE_ID).apply {
+                    setProperties(
+                        PropertyFactory.lineColor(AndroidColor.parseColor(MapPalette.JOURNEY_BUS_CASING)),
+                        PropertyFactory.lineWidth(
+                            Expression.switchCase(
+                                Expression.eq(Expression.get("is_active"), Expression.literal(true)),
+                                Expression.literal(10.5f),
+                                Expression.literal(7.5f)
+                            )
+                        ),
+                        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                        PropertyFactory.lineOpacity(0.32f)
+                    )
+                }
+            }
+            addLayerAnchored(ops, JOURNEY_BUS_LAYER_ID) {
+                LineLayer(JOURNEY_BUS_LAYER_ID, JOURNEY_BUS_SOURCE_ID).apply {
+                    setProperties(
+                        PropertyFactory.lineColor(Expression.toColor(Expression.get("color"))),
+                        PropertyFactory.lineWidth(
+                            Expression.switchCase(
+                                Expression.eq(Expression.get("is_active"), Expression.literal(true)),
+                                Expression.literal(7.0f),
+                                Expression.literal(4.8f)
+                            )
+                        ),
+                        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                        PropertyFactory.lineOpacity(
+                            Expression.switchCase(
+                                Expression.eq(Expression.get("is_active"), Expression.literal(true)),
+                                Expression.literal(0.98f),
+                                Expression.literal(0.82f)
+                            )
+                        )
+                    )
+                }
+            }
+        } else {
+            ops.removeLayer(JOURNEY_BUS_LAYER_ID)
+            ops.removeLayer(JOURNEY_BUS_CASING_LAYER_ID)
+            ops.removeSource(JOURNEY_BUS_SOURCE_ID)
+        }
+
+        // 4. Origin / Board / Transfer / Destination hubs
+        val hasMarkers = !bundle.markersFc.features().isNullOrEmpty()
+        if (hasMarkers) {
+            if (ops.hasSource(JOURNEY_MARKERS_SOURCE_ID)) {
+                ops.updateSourceGeoJson(JOURNEY_MARKERS_SOURCE_ID, bundle.markersFc)
+            } else {
+                ops.addGeoJsonSource(JOURNEY_MARKERS_SOURCE_ID, bundle.markersFc)
+            }
+            addLayerAnchored(ops, JOURNEY_MARKERS_LAYER_ID) {
+                CircleLayer(JOURNEY_MARKERS_LAYER_ID, JOURNEY_MARKERS_SOURCE_ID).apply {
+                    setProperties(
+                        PropertyFactory.circleColor(
+                            Expression.match(
+                                Expression.get("kind"),
+                                Expression.color(AndroidColor.parseColor(MapPalette.JOURNEY_BUS_CASING)),
+                                Expression.stop("origin", Expression.color(AndroidColor.parseColor(MapPalette.JOURNEY_MARKER_ORIGIN))),
+                                Expression.stop("destination", Expression.color(AndroidColor.parseColor(MapPalette.JOURNEY_MARKER_DESTINATION))),
+                                Expression.stop("transfer", Expression.color(AndroidColor.parseColor(MapPalette.JOURNEY_MARKER_TRANSFER))),
+                                Expression.stop("board", Expression.color(AndroidColor.parseColor(MapPalette.JOURNEY_MARKER_BOARD))),
+                                Expression.stop("alight", Expression.color(AndroidColor.parseColor(MapPalette.JOURNEY_MARKER_ALIGHT)))
+                            )
+                        ),
+                        PropertyFactory.circleRadius(
+                            Expression.match(
+                                Expression.get("kind"),
+                                Expression.literal(6.0f),
+                                Expression.stop("origin", Expression.literal(8.5f)),
+                                Expression.stop("destination", Expression.literal(8.5f)),
+                                Expression.stop("transfer", Expression.literal(7.5f))
+                            )
+                        ),
+                        PropertyFactory.circleStrokeColor(AndroidColor.WHITE),
+                        PropertyFactory.circleStrokeWidth(2.4f)
+                    )
+                }
+            }
+        } else {
+            ops.removeLayer(JOURNEY_MARKERS_LAYER_ID)
+            ops.removeSource(JOURNEY_MARKERS_SOURCE_ID)
+        }
+    }
+    /**
+     * Draws the dual-route comparison overlay.
+     *
+     * Honesty contract (mirrors `CompareMapGeoJsonConverter`):
+     *  - A side whose polyline has fewer than two valid points arrives as an empty
+     *    [CompareMapGeoJsonBundle.routeAFc] / [CompareMapGeoJsonBundle.routeBFc], so its layer is
+     *    removed rather than drawn as a degenerate or interpolated line.
+     *  - The shared corridor layer is only present when the engine actually emitted corridor
+     *    geometry (two or more consecutive shared stops). It is drawn last so the shared run reads
+     *    as neutral on top of both side colours.
+     *  - Colour is entirely layer-level ([MapPalette]); no per-feature colour is baked into the
+     *    GeoJSON, so theme changes do not require rebuilding the payload.
+     *  - Green never appears here: it is reserved for LIVE/ACTIVE vehicle state.
+     *
+     * Every layer is added through [addLayerAnchored] so z-order stays inside [FULL_LAYER_ORDER]
+     * and [isFullCanonicalOrderPreserved] remains a valid regression guard.
+     */
+    fun applyCompareOverlay(
+        ops: StyleLayerOperations,
+        bundle: CompareMapGeoJsonBundle?
+    ) {
+        if (bundle == null) {
+            ops.removeLayer(COMPARE_STOP_UNIQUE_B_LAYER_ID)
+            ops.removeLayer(COMPARE_STOP_UNIQUE_A_LAYER_ID)
+            ops.removeLayer(COMPARE_STOP_SHARED_LAYER_ID)
+            ops.removeSource(COMPARE_STOPS_SOURCE_ID)
+            ops.removeLayer(COMPARE_SHARED_CORRIDOR_LAYER_ID)
+            ops.removeSource(COMPARE_SHARED_CORRIDOR_SOURCE_ID)
+            ops.removeLayer(COMPARE_ROUTE_B_LAYER_ID)
+            ops.removeLayer(COMPARE_ROUTE_B_CASING_LAYER_ID)
+            ops.removeSource(COMPARE_ROUTE_B_SOURCE_ID)
+            ops.removeLayer(COMPARE_ROUTE_A_LAYER_ID)
+            ops.removeLayer(COMPARE_ROUTE_A_CASING_LAYER_ID)
+            ops.removeSource(COMPARE_ROUTE_A_SOURCE_ID)
+            return
+        }
+
+        applyCompareSide(
+            ops = ops,
+            sourceId = COMPARE_ROUTE_A_SOURCE_ID,
+            casingLayerId = COMPARE_ROUTE_A_CASING_LAYER_ID,
+            innerLayerId = COMPARE_ROUTE_A_LAYER_ID,
+            featureCollection = bundle.routeAFc,
+            casingHex = MapPalette.COMPARE_SIDE_A_CASING,
+            innerHex = MapPalette.COMPARE_SIDE_A
+        )
+
+        applyCompareSide(
+            ops = ops,
+            sourceId = COMPARE_ROUTE_B_SOURCE_ID,
+            casingLayerId = COMPARE_ROUTE_B_CASING_LAYER_ID,
+            innerLayerId = COMPARE_ROUTE_B_LAYER_ID,
+            featureCollection = bundle.routeBFc,
+            casingHex = MapPalette.COMPARE_SIDE_B_CASING,
+            innerHex = MapPalette.COMPARE_SIDE_B
+        )
+
+        // Shared corridor: neutral high-emphasis stroke over both side colours.
+        if (bundle.sharedCorridorFc.features().isNullOrEmpty()) {
+            ops.removeLayer(COMPARE_SHARED_CORRIDOR_LAYER_ID)
+            ops.removeSource(COMPARE_SHARED_CORRIDOR_SOURCE_ID)
+        } else {
+            if (ops.hasSource(COMPARE_SHARED_CORRIDOR_SOURCE_ID)) {
+                ops.updateSourceGeoJson(COMPARE_SHARED_CORRIDOR_SOURCE_ID, bundle.sharedCorridorFc)
+            } else {
+                ops.addGeoJsonSource(COMPARE_SHARED_CORRIDOR_SOURCE_ID, bundle.sharedCorridorFc)
+            }
+            addLayerAnchored(ops, COMPARE_SHARED_CORRIDOR_LAYER_ID) {
+                LineLayer(COMPARE_SHARED_CORRIDOR_LAYER_ID, COMPARE_SHARED_CORRIDOR_SOURCE_ID).apply {
+                    setProperties(
+                        PropertyFactory.lineColor(AndroidColor.parseColor(MapPalette.COMPARE_SHARED_CORRIDOR)),
+                        PropertyFactory.lineWidth(11.0f),
+                        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                        PropertyFactory.lineOpacity(0.9f)
+                    )
+                }
+            }
+        }
+
+        // Stops: one source, three filtered layers so a shared stop is drawn exactly once.
+        if (bundle.hasStops) {
+            if (ops.hasSource(COMPARE_STOPS_SOURCE_ID)) {
+                ops.updateSourceGeoJson(COMPARE_STOPS_SOURCE_ID, bundle.stopsFc)
+            } else {
+                ops.addGeoJsonSource(COMPARE_STOPS_SOURCE_ID, bundle.stopsFc)
+            }
+
+            applyCompareStopLayer(
+                ops = ops,
+                layerId = COMPARE_STOP_SHARED_LAYER_ID,
+                relation = CompareMapGeoJsonConverter.RELATION_SHARED,
+                fillHex = MapPalette.COMPARE_STOP_SHARED,
+                radius = 5.0f
+            )
+            applyCompareStopLayer(
+                ops = ops,
+                layerId = COMPARE_STOP_UNIQUE_A_LAYER_ID,
+                relation = CompareMapGeoJsonConverter.RELATION_UNIQUE_A,
+                fillHex = MapPalette.COMPARE_STOP_UNIQUE_A,
+                radius = 4.4f
+            )
+            applyCompareStopLayer(
+                ops = ops,
+                layerId = COMPARE_STOP_UNIQUE_B_LAYER_ID,
+                relation = CompareMapGeoJsonConverter.RELATION_UNIQUE_B,
+                fillHex = MapPalette.COMPARE_STOP_UNIQUE_B,
+                radius = 4.4f
+            )
+        } else {
+            ops.removeLayer(COMPARE_STOP_UNIQUE_B_LAYER_ID)
+            ops.removeLayer(COMPARE_STOP_UNIQUE_A_LAYER_ID)
+            ops.removeLayer(COMPARE_STOP_SHARED_LAYER_ID)
+            ops.removeSource(COMPARE_STOPS_SOURCE_ID)
+        }
+    }
+
+    /**
+     * Draws one comparison side as a casing + inner pair.
+     *
+     * A collection with no features means the engine published no alignment for that side, so both
+     * layers and the source are removed. Nothing is fabricated to fill the gap.
+     */
+    private fun applyCompareSide(
+        ops: StyleLayerOperations,
+        sourceId: String,
+        casingLayerId: String,
+        innerLayerId: String,
+        featureCollection: FeatureCollection,
+        casingHex: String,
+        innerHex: String
+    ) {
+        if (featureCollection.features().isNullOrEmpty()) {
+            ops.removeLayer(innerLayerId)
+            ops.removeLayer(casingLayerId)
+            ops.removeSource(sourceId)
+            return
+        }
+
+        if (ops.hasSource(sourceId)) {
+            ops.updateSourceGeoJson(sourceId, featureCollection)
+        } else {
+            ops.addGeoJsonSource(sourceId, featureCollection)
+        }
+
+        addLayerAnchored(ops, casingLayerId) {
+            LineLayer(casingLayerId, sourceId).apply {
+                setProperties(
+                    PropertyFactory.lineColor(AndroidColor.parseColor(casingHex)),
+                    PropertyFactory.lineWidth(9.5f),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineOpacity(0.6f)
+                )
+            }
+        }
+
+        addLayerAnchored(ops, innerLayerId) {
+            LineLayer(innerLayerId, sourceId).apply {
+                setProperties(
+                    PropertyFactory.lineColor(AndroidColor.parseColor(innerHex)),
+                    PropertyFactory.lineWidth(5.5f),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineOpacity(0.95f)
+                )
+            }
+        }
+    }
+
+    private fun applyCompareStopLayer(
+        ops: StyleLayerOperations,
+        layerId: String,
+        relation: String,
+        fillHex: String,
+        radius: Float
+    ) {
+        addLayerAnchored(ops, layerId) {
+            CircleLayer(layerId, COMPARE_STOPS_SOURCE_ID).apply {
+                setFilter(
+                    Expression.eq(
+                        Expression.get(CompareMapGeoJsonConverter.PROP_RELATION),
+                        Expression.literal(relation)
+                    )
+                )
+                setProperties(
+                    PropertyFactory.circleColor(AndroidColor.parseColor(fillHex)),
+                    PropertyFactory.circleRadius(radius),
+                    PropertyFactory.circleStrokeColor(AndroidColor.parseColor(MapPalette.STOP_STROKE)),
+                    PropertyFactory.circleStrokeWidth(2.0f)
+                )
+            }
+        }
     }
 }

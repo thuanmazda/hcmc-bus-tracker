@@ -3,6 +3,7 @@ package com.hcmcbustracker.feature.search
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hcmcbustracker.core.database.repository.BusRepository
+import com.hcmcbustracker.core.model.ActiveFleetRegistry
 import com.hcmcbustracker.core.model.ActiveVehicleSummary
 import com.hcmcbustracker.core.model.BusStop
 import com.hcmcbustracker.core.model.LicensePlateNormalizer
@@ -85,13 +86,15 @@ class SearchViewModel @Inject constructor(
         }
 
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-    private val vehiclesFlow = _query
-        .debounce(300)
-        .distinctUntilChanged()
-        .map { q ->
-            if (q.isBlank()) emptyList()
-            else repository.searchActiveVehiclesByPlate(q)
-        }
+    private val vehiclesFlow = combine(
+        _query
+            .debounce(300)
+            .distinctUntilChanged(),
+        ActiveFleetRegistry.fleetVersion
+    ) { q, _ ->
+        if (q.isBlank()) emptyList()
+        else repository.searchActiveVehiclesByPlate(q)
+    }
 
     private data class DataResults(
         val routes: List<Route>,
@@ -162,6 +165,22 @@ class SearchViewModel @Inject constructor(
     fun onQueryChanged(newQuery: String) {
         _query.value = newQuery
     }
+
+    /**
+     * Seeds the search box from the `initialQuery` navigation argument.
+     *
+     * Guarded so that a configuration change (which re-runs the effect) cannot silently rescue a
+     * query the rider has already cleared.
+     */
+    fun setInitialQuery(initialQuery: String) {
+        if (initialQueryApplied) return
+        initialQueryApplied = true
+        if (initialQuery.isNotBlank()) {
+            _query.value = initialQuery
+        }
+    }
+
+    private var initialQueryApplied = false
 
     fun onTabSelected(tab: SearchTab) {
         _selectedTab.value = tab

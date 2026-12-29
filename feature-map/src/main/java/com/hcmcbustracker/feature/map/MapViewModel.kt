@@ -3,11 +3,14 @@ package com.hcmcbustracker.feature.map
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hcmcbustracker.core.database.repository.BusRepository
+import com.hcmcbustracker.core.model.ActiveFleetRegistry
+import com.hcmcbustracker.core.model.ActiveVehicleSummary
 import com.hcmcbustracker.core.model.BusStop
 import com.hcmcbustracker.core.model.CompensationStatus
 import com.hcmcbustracker.core.model.GpsFreshnessState
 import com.hcmcbustracker.core.model.GpsLatencyCategory
 import com.hcmcbustracker.core.model.LatLngPoint
+import com.hcmcbustracker.core.model.LicensePlateNormalizer
 import com.hcmcbustracker.core.model.NetworkResult
 import com.hcmcbustracker.core.model.PollingDiagnosticsSnapshot
 import com.hcmcbustracker.core.model.PositionCompensationEngine
@@ -19,6 +22,9 @@ import com.hcmcbustracker.core.model.RouteVariant
 import com.hcmcbustracker.core.model.RouteVariantPollingTarget
 import com.hcmcbustracker.core.model.RouteVehicleTelemetry
 import com.hcmcbustracker.core.model.VehicleArrivalStatus
+import com.hcmcbustracker.core.model.sortedByRouteNumber
+import com.hcmcbustracker.core.routing.session.ActiveJourneySession
+import com.hcmcbustracker.core.routing.session.ActiveJourneySessionHolder
 import com.hcmcbustracker.feature.map.engine.InterpolatedVehiclePosition
 import com.hcmcbustracker.feature.map.engine.VehicleInterpolationEngine
 import com.hcmcbustracker.feature.map.tile.TileProvider
@@ -31,9 +37,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -118,6 +127,48 @@ enum class VehicleCameraMode {
     USER_CONTROLLED
 }
 
+enum class DualSlotStatus {
+    LIVE,
+    STALE,
+    SIGNAL_LOST,
+    LOADING
+}
+
+enum class DualCameraFocusMode {
+    NONE,
+    FOCUS_SLOT_1,
+    FOCUS_SLOT_2,
+    SHOW_BOTH,
+    USER_CONTROLLED
+}
+
+data class DualTrackedBus(
+    val slotIndex: Int,
+    val vehicle: TrackedVehicleState,
+    val status: DualSlotStatus = DualSlotStatus.LIVE,
+    val consecutiveMisses: Int = 0
+)
+
+data class DualVehicleTrackingState(
+    val slot1: DualTrackedBus? = null,
+    val slot2: DualTrackedBus? = null,
+    val cameraFocusMode: DualCameraFocusMode = DualCameraFocusMode.NONE,
+    val cameraRequestId: Long = 0L,
+    val isComparisonExpanded: Boolean = true
+) {
+    val isDualActive: Boolean get() = slot1 != null && slot2 != null
+    val hasAnySlot: Boolean get() = slot1 != null || slot2 != null
+    val trackedCount: Int get() = (if (slot1 != null) 1 else 0) + (if (slot2 != null) 1 else 0)
+}
+
+data class PickerRouteDiscoveryState(
+    val routeId: Int = 0,
+    val routeNo: String = "",
+    val isLoading: Boolean = false,
+    val discoveredVehicles: List<ActiveVehicleSummary> = emptyList(),
+    val message: String? = null
+)
+
 data class MapUiState(
     val tileProvider: TileProvider = TileProvider.FPT_STIS,
     val stopsInViewport: List<BusStop> = emptyList(),
@@ -145,14 +196,35 @@ data class MapUiState(
     val cameraFollowRequestId: Long = 0L,
     val cameraWarningMessage: String? = null,
     val isLoading: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val dualTracking: DualVehicleTrackingState = DualVehicleTrackingState()
 )
 
 @HiltViewModel
 class MapViewModel @Inject constructor(
     private val repository: BusRepository,
-    private val tileProviderManager: TileProviderManager
+    private val tileProviderManager: TileProviderManager,
+    private val activeJourneySessionHolder: ActiveJourneySessionHolder
 ) : ViewModel() {
+
+    constructor(
+        repository: BusRepository,
+        tileProviderManager: TileProviderManager
+    ) : this(
+        repository = repository,
+        tileProviderManager = tileProviderManager,
+        activeJourneySessionHolder = ActiveJourneySessionHolder()
+    )
+
+    val activeJourneySession: StateFlow<ActiveJourneySession?> = activeJourneySessionHolder.session
+
+    fun selectJourneyLeg(index: Int) {
+        activeJourneySessionHolder.selectLeg(index)
+    }
+
+    fun clearActiveJourney() {
+        activeJourneySessionHolder.clear()
+    }
 
     companion object {
         private const val MIN_POLL_INTERVAL_MS = 10_000L
@@ -187,6 +259,26 @@ class MapViewModel @Inject constructor(
     private val _cameraWarningMessage = MutableStateFlow<String?>(null)
     private val _isLoading = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
+    private val _dualTracking = MutableStateFlow(DualVehicleTrackingState())
+    private val _pickerDiscovery = MutableStateFlow<PickerRouteDiscoveryState?>(null)
+
+    val observedFleet: StateFlow<List<ActiveVehicleSummary>> = ActiveFleetRegistry.fleetVersion
+        .map { ActiveFleetRegistry.getAllActiveVehicles() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ActiveFleetRegistry.getAllActiveVehicles()
+        )
+
+    val allRoutesForPicker: StateFlow<List<Route>> = repository.getAllRoutes()
+        .map { it.sortedByRouteNumber() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val pickerDiscovery: StateFlow<PickerRouteDiscoveryState?> = _pickerDiscovery.asStateFlow()
 
     var savedCameraPosition: CameraPosition? = null
     private var lastFollowTargetLatLng: LatLng? = null
@@ -194,8 +286,12 @@ class MapViewModel @Inject constructor(
     private var cameraDebounceJob: Job? = null
     private var currentCachedBounds: LatLngBounds? = null
     private var routeJob: Job? = null
+    private var dualAssignSlot1Job: Job? = null
+    private var dualAssignSlot2Job: Job? = null
+    private var pickerDiscoveryJob: Job? = null
     private var routePollingJob: Job? = null
     private var activePollingRouteVar: Pair<Int, Int>? = null
+    private var activePolledTargetKeys: Set<Pair<Int, Int>> = emptySet()
     private var isMapInForeground = false
 
     val isPollingActive: Boolean
@@ -218,9 +314,11 @@ class MapViewModel @Inject constructor(
     private var focusedSelectedStopId: Int? = null
     private var focusedSelectedStopName: String? = null
 
-    // Cached monotonic history per normalized plate for active route variant
-    private val previousTelemetryByPlate = LinkedHashMap<String, RouteVehicleTelemetry>()
-    private val previousInterpolatedByPlate = LinkedHashMap<String, InterpolatedVehiclePosition>()
+    // Per-variant caches shared cleanly across single-route and dual-vehicle polling
+    private val variantGeometryCache = HashMap<Pair<Int, Int>, Pair<RoutePath, List<BusStop>>>()
+    private val variantMetaCache = HashMap<Pair<Int, Int>, Pair<String, String>>()
+    private val previousTelemetryByRouteVar = HashMap<Pair<Int, Int>, LinkedHashMap<String, RouteVehicleTelemetry>>()
+    private val previousInterpolatedByRouteVar = HashMap<Pair<Int, Int>, LinkedHashMap<String, InterpolatedVehiclePosition>>()
 
     init {
         viewModelScope.launch {
@@ -354,8 +452,9 @@ class MapViewModel @Inject constructor(
         displayStateFlow,
         routeStateFlow,
         routeFleetFlow,
-        statusFlow
-    ) { display, routeParams, fleet, status ->
+        statusFlow,
+        _dualTracking
+    ) { display, routeParams, fleet, status, dual ->
         MapUiState(
             tileProvider = display.tileProvider,
             stopsInViewport = display.stopsInViewport,
@@ -383,7 +482,8 @@ class MapViewModel @Inject constructor(
             cameraFollowRequestId = status.cameraFollowRequestId,
             cameraWarningMessage = status.cameraWarningMessage,
             isLoading = status.isLoading,
-            errorMessage = status.errorMessage
+            errorMessage = status.errorMessage,
+            dualTracking = dual
         )
     }.stateIn(
         scope = viewModelScope,
@@ -399,8 +499,8 @@ class MapViewModel @Inject constructor(
         isMapInForeground = true
         val route = _activeRoute.value
         val variant = _activeVariant.value
-        if (route != null && variant != null && (routePollingJob == null || routePollingJob?.isActive != true)) {
-            startRouteWideVehiclePolling(route.id, variant.id)
+        if ((route != null && variant != null) || _dualTracking.value.hasAnySlot) {
+            ensureUnifiedPollingRunning()
         }
     }
 
@@ -571,15 +671,25 @@ class MapViewModel @Inject constructor(
         lastFollowTargetLatLng = null
         _cameraMode.value = VehicleCameraMode.IDLE
         _cameraWarningMessage.value = null
+        if (isMapInForeground && _dualTracking.value.hasAnySlot) {
+            ensureUnifiedPollingRunning()
+        }
     }
 
     private fun stopRouteWidePollingAndClearFleet() {
+        val oldActiveKey = activePollingRouteVar
         routePollingJob?.cancel()
         routePollingJob = null
         activePollingRouteVar = null
         _routeVehicles.value = emptyList()
-        previousTelemetryByPlate.clear()
-        previousInterpolatedByPlate.clear()
+        if (oldActiveKey != null) {
+            val s1Key = _dualTracking.value.slot1?.vehicle?.let { it.routeId to it.varId }
+            val s2Key = _dualTracking.value.slot2?.vehicle?.let { it.routeId to it.varId }
+            if (oldActiveKey != s1Key && oldActiveKey != s2Key) {
+                previousTelemetryByRouteVar.remove(oldActiveKey)
+                previousInterpolatedByRouteVar.remove(oldActiveKey)
+            }
+        }
         _routeVehicleFeedStatus.value = PredictionFeedStatus.EMPTY
     }
 
@@ -601,127 +711,254 @@ class MapViewModel @Inject constructor(
             repository.getRoutePath(routeId, varId).firstOrNull()
         }
 
+        if (path != null && stops.isNotEmpty()) {
+            variantGeometryCache[routeId to varId] = path to stops
+        }
+        val r = _activeRoute.value
+        val v = _activeVariant.value
+        if (r != null && v != null && r.id == routeId && v.id == varId) {
+            variantMetaCache[routeId to varId] = r.routeNo to v.shortName
+        }
+
         _activeRoutePath.value = path
         _activeRouteStops.value = stops
         _isLoading.value = false
     }
 
     /**
-     * Periodically discovers and positions all active buses operating along the active route variant.
-     * Enforces bounded concurrency, monotonic GPS timestamps, HTTP 429 Retry-After, and lifecycle bounds.
+     * Periodically discovers and positions all active buses along the active route variant
+     * AND any pinned Dual Tracking slots using ONE shared polling loop (zero duplicate calls).
      */
     fun startRouteWideVehiclePolling(routeId: Int, varId: Int) {
         val requestedKey = routeId to varId
         if (activePollingRouteVar == requestedKey && routePollingJob?.isActive == true) {
             return
         }
+        val curPath = _activeRoutePath.value
+        val curStops = _activeRouteStops.value
+        if (curPath != null && curStops.isNotEmpty()) {
+            variantGeometryCache[requestedKey] = curPath to curStops
+        }
+        val curRoute = _activeRoute.value
+        val curVar = _activeVariant.value
+        if (curRoute != null && curVar != null && curRoute.id == routeId && curVar.id == varId) {
+            variantMetaCache[requestedKey] = curRoute.routeNo to curVar.shortName
+        }
+
         routePollingJob?.cancel()
         activePollingRouteVar = requestedKey
+        launchUnifiedPollingJob()
+    }
+
+    private fun ensureUnifiedPollingRunning(newTargetKey: Pair<Int, Int>? = null) {
+        val route = _activeRoute.value
+        val variant = _activeVariant.value
+        if (route != null && variant != null) {
+            val activeKey = route.id to variant.id
+            if (newTargetKey != null && newTargetKey != activeKey && newTargetKey !in activePolledTargetKeys) {
+                routePollingJob?.cancel()
+                routePollingJob = null
+            }
+            startRouteWideVehiclePolling(route.id, variant.id)
+            return
+        }
+        if (!_dualTracking.value.hasAnySlot) return
+        if (routePollingJob?.isActive == true) {
+            if (newTargetKey != null && newTargetKey !in activePolledTargetKeys) {
+                routePollingJob?.cancel()
+                routePollingJob = null
+            } else {
+                return
+            }
+        }
+        activePollingRouteVar = null
+        launchUnifiedPollingJob()
+    }
+
+    private fun launchUnifiedPollingJob() {
         routePollingJob = viewModelScope.launch {
             var consecutiveFailures = 0
             while (isActive) {
-                if (_routeVehicles.value.isEmpty()) {
+                val activeRouteObj = _activeRoute.value
+                val activeVarObj = _activeVariant.value
+                val activeKey = if (activeRouteObj != null && activeVarObj != null) {
+                    activeRouteObj.id to activeVarObj.id
+                } else {
+                    activePollingRouteVar
+                }
+                val dual = _dualTracking.value
+
+                val uniqueKeys = LinkedHashSet<Pair<Int, Int>>(3).apply {
+                    if (activeKey != null) add(activeKey)
+                    dual.slot1?.vehicle?.let { add(it.routeId to it.varId) }
+                    dual.slot2?.vehicle?.let { add(it.routeId to it.varId) }
+                }.toList()
+
+                if (uniqueKeys.isEmpty()) {
+                    activePolledTargetKeys = emptySet()
+                    break
+                }
+                activePolledTargetKeys = uniqueKeys.toSet()
+
+                if (activeKey != null && _routeVehicles.value.isEmpty()) {
                     _routeVehicleFeedStatus.value = PredictionFeedStatus.LOADING
                 }
 
-                val path = _activeRoutePath.value
-                val stops = _activeRouteStops.value
+                // Resolve (RoutePath, List<BusStop>) for every unique variant key
+                val validTargets = ArrayList<Pair<Pair<Int, Int>, Pair<RoutePath, List<BusStop>>>>(uniqueKeys.size)
+                for (key in uniqueKeys) {
+                    val geom = if (key == activeKey && _activeRoutePath.value != null && _activeRouteStops.value.isNotEmpty()) {
+                        (_activeRoutePath.value!! to _activeRouteStops.value).also {
+                            variantGeometryCache[key] = it
+                        }
+                    } else {
+                        variantGeometryCache[key] ?: loadVariantGeometryForPolling(key.first, key.second)
+                    }
+                    if (geom != null && geom.first.points.size >= 2 && geom.second.isNotEmpty()) {
+                        validTargets.add(key to geom)
+                    }
+                }
+
                 var nextDelayMs = basePollIntervalMs
 
-                if (path != null && path.points.size >= 2 && stops.isNotEmpty()) {
-                    val result = repository.fetchRouteVariantVehicles(
-                        routeId = routeId,
-                        varId = varId,
-                        routeStops = stops,
-                        previousVehicles = previousTelemetryByPlate
-                    )
-
-                    when (result) {
-                        is NetworkResult.Success -> {
-                            consecutiveFailures = 0
-                            val vehiclesTelemetry = result.data.vehicles
-                            val updatedModels = withContext(computeDispatcher) {
-                                interpolateRouteFleet(
-                                    vehiclesTelemetry = vehiclesTelemetry,
-                                    path = path,
-                                    stops = stops
+                if (validTargets.isNotEmpty()) {
+                    val responsesByKey: Map<Pair<Int, Int>, NetworkResult<com.hcmcbustracker.core.model.RouteVehicleAggregator.DeduplicationResult>> =
+                        if (validTargets.size == 1) {
+                            val (singleKey, singleGeom) = validTargets[0]
+                            val prevMap = previousTelemetryByRouteVar.getOrPut(singleKey) { LinkedHashMap() }
+                            val res = repository.fetchRouteVariantVehicles(
+                                routeId = singleKey.first,
+                                varId = singleKey.second,
+                                routeStops = singleGeom.second,
+                                previousVehicles = prevMap
+                            )
+                            mapOf(singleKey to res)
+                        } else {
+                            val targets = validTargets.map { (k, g) ->
+                                RouteVariantPollingTarget(
+                                    routeId = k.first,
+                                    varId = k.second,
+                                    routeStops = g.second
                                 )
                             }
+                            val priority = activeKey?.first ?: dual.slot1?.vehicle?.routeId
+                            repository.fetchMultiRouteVehicles(
+                                targets = targets,
+                                priorityRouteId = priority,
+                                previousByRouteVar = previousTelemetryByRouteVar
+                            )
+                        }
 
-                            _routeVehicles.value = updatedModels
-                            val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                            _routeLastUpdatedTime.value = sdf.format(Date())
+                    var anyErrorResult: NetworkResult.Error? = null
+                    val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                    val updatedModelsByKey = HashMap<Pair<Int, Int>, List<RouteActiveVehicleUiModel>>(validTargets.size)
+                    val erroredKeys = HashSet<Pair<Int, Int>>()
 
-                            // Register active fleet into in-memory ActiveFleetRegistry for license plate search
-                            val curRoute = _activeRoute.value
-                            val curVar = _activeVariant.value
-                            if (curRoute != null && curVar != null) {
-                                com.hcmcbustracker.core.model.ActiveFleetRegistry.recordFleet(
-                                    telemetries = vehiclesTelemetry,
-                                    routeNo = curRoute.routeNo,
-                                    routeName = curRoute.name,
-                                    directionName = curVar.shortName
-                                )
-                            }
+                    for ((key, geom) in validTargets) {
+                        val res = responsesByKey[key] ?: continue
+                        when (res) {
+                            is NetworkResult.Success -> {
+                                consecutiveFailures = 0
+                                val vehiclesTelemetry = res.data.vehicles
+                                val updatedModels = withContext(computeDispatcher) {
+                                    interpolateFleetForVariant(
+                                        variantKey = key,
+                                        vehiclesTelemetry = vehiclesTelemetry,
+                                        path = geom.first,
+                                        stops = geom.second
+                                    )
+                                }
+                                updatedModelsByKey[key] = updatedModels
 
-                            _routeVehicleFeedStatus.value = when {
-                                updatedModels.isEmpty() -> PredictionFeedStatus.EMPTY
-                                updatedModels.all { it.telemetry.freshnessState == GpsFreshnessState.STALE } -> PredictionFeedStatus.STALE
-                                else -> PredictionFeedStatus.LIVE
-                            }
+                                val meta = variantMetaCache[key]
+                                    ?: if (key == activeKey && activeRouteObj != null && activeVarObj != null) {
+                                        activeRouteObj.routeNo to activeVarObj.shortName
+                                    } else null
+                                if (meta != null) {
+                                    ActiveFleetRegistry.recordFleet(
+                                        telemetries = vehiclesTelemetry,
+                                        routeNo = meta.first,
+                                        routeName = if (key == activeKey) activeRouteObj?.name.orEmpty() else "",
+                                        directionName = meta.second
+                                    )
+                                }
 
-                            // Synchronize selected vehicle bottom card and stable follow-camera triggers
-                            val selectedPlate = _selectedVehiclePlate.value
-                            if (selectedPlate != null) {
-                                updatedModels.firstOrNull {
-                                    it.telemetry.plateNumber.equals(selectedPlate, ignoreCase = true) ||
-                                        it.telemetry.formattedPlate.equals(selectedPlate, ignoreCase = true)
-                                }?.let { activeModel ->
-                                    val updatedTracked = activeModel.toTrackedVehicleState()
-                                    _trackedVehicle.value = updatedTracked
-                                    if (_cameraMode.value == VehicleCameraMode.FOLLOW_VEHICLE) {
-                                        if (isValidCoordinate(updatedTracked.lat, updatedTracked.lng)) {
-                                            val prevTarget = lastFollowTargetLatLng
-                                            val movedMeters = if (prevTarget != null) {
-                                                VehicleInterpolationEngine.computeDistanceMeters(
-                                                    LatLngPoint(prevTarget.latitude, prevTarget.longitude),
-                                                    LatLngPoint(updatedTracked.lat, updatedTracked.lng)
-                                                )
-                                            } else {
-                                                Double.MAX_VALUE
+                                if (key == activeKey) {
+                                    _routeVehicles.value = updatedModels
+                                    _routeLastUpdatedTime.value = sdf.format(Date())
+                                    _routeVehicleFeedStatus.value = when {
+                                        updatedModels.isEmpty() -> PredictionFeedStatus.EMPTY
+                                        updatedModels.all { it.telemetry.freshnessState == GpsFreshnessState.STALE } -> PredictionFeedStatus.STALE
+                                        else -> PredictionFeedStatus.LIVE
+                                    }
+
+                                    val selectedPlate = _selectedVehiclePlate.value
+                                    if (selectedPlate != null) {
+                                        updatedModels.firstOrNull {
+                                            it.telemetry.plateNumber.equals(selectedPlate, ignoreCase = true) ||
+                                                it.telemetry.formattedPlate.equals(selectedPlate, ignoreCase = true)
+                                        }?.let { activeModel ->
+                                            val updatedTracked = activeModel.toTrackedVehicleState()
+                                            _trackedVehicle.value = updatedTracked
+                                            if (_cameraMode.value == VehicleCameraMode.FOLLOW_VEHICLE) {
+                                                if (isValidCoordinate(updatedTracked.lat, updatedTracked.lng)) {
+                                                    val prevTarget = lastFollowTargetLatLng
+                                                    val movedMeters = if (prevTarget != null) {
+                                                        VehicleInterpolationEngine.computeDistanceMeters(
+                                                            LatLngPoint(prevTarget.latitude, prevTarget.longitude),
+                                                            LatLngPoint(updatedTracked.lat, updatedTracked.lng)
+                                                        )
+                                                    } else {
+                                                        Double.MAX_VALUE
+                                                    }
+                                                    if (movedMeters >= FOLLOW_SIGNIFICANT_MOVE_METERS) {
+                                                        lastFollowTargetLatLng = LatLng(updatedTracked.lat, updatedTracked.lng)
+                                                        _cameraFollowRequestId.value += 1L
+                                                    }
+                                                } else {
+                                                    _cameraWarningMessage.value =
+                                                        "Tọa độ xe ${updatedTracked.plateNumber} không hợp lệ"
+                                                }
                                             }
-                                            if (movedMeters >= FOLLOW_SIGNIFICANT_MOVE_METERS) {
-                                                lastFollowTargetLatLng = LatLng(updatedTracked.lat, updatedTracked.lng)
-                                                _cameraFollowRequestId.value += 1L
-                                            }
-                                        } else {
-                                            _cameraWarningMessage.value =
-                                                "Tọa độ xe ${updatedTracked.plateNumber} không hợp lệ"
                                         }
                                     }
                                 }
                             }
-                        }
-                        is NetworkResult.Error -> {
-                            consecutiveFailures++
-                            _routeVehicleFeedStatus.value = if (_routeVehicles.value.isNotEmpty()) {
-                                PredictionFeedStatus.STALE
-                            } else {
-                                PredictionFeedStatus.API_ERROR
+                            is NetworkResult.Error -> {
+                                anyErrorResult = res
+                                erroredKeys.add(key)
+                                if (key == activeKey) {
+                                    _routeVehicleFeedStatus.value = if (_routeVehicles.value.isNotEmpty()) {
+                                        PredictionFeedStatus.STALE
+                                    } else {
+                                        PredictionFeedStatus.API_ERROR
+                                    }
+                                }
                             }
-                            val rand = backoffJitterProvider().coerceIn(0.0, 1.0)
-                            nextDelayMs = if (result.retryAfterSeconds != null) {
-                                val retryMs = (result.retryAfterSeconds!! * 1000L)
-                                    .coerceIn(MIN_POLL_INTERVAL_MS, MAX_BACKOFF_INTERVAL_MS)
-                                (retryMs + (rand * 950.0).toLong()).coerceAtMost(MAX_BACKOFF_INTERVAL_MS)
-                            } else {
-                                val factor = 1L shl (consecutiveFailures - 1).coerceAtMost(3)
-                                val rawBackoff = (basePollIntervalMs * factor).coerceAtMost(MAX_BACKOFF_INTERVAL_MS)
-                                val jitter = ((rand * 2.0 - 1.0) * 0.15 * rawBackoff).toLong()
-                                (rawBackoff + jitter).coerceIn(MIN_POLL_INTERVAL_MS, MAX_BACKOFF_INTERVAL_MS)
-                            }
+                            is NetworkResult.Loading -> {}
                         }
-                        is NetworkResult.Loading -> {}
+                    }
+
+                    // Independently synchronize Slot 1 & Slot 2 from this poll cycle
+                    syncDualSlotsAfterPoll(
+                        polledKeys = validTargets.map { it.first }.toSet(),
+                        updatedModelsByKey = updatedModelsByKey,
+                        erroredKeys = erroredKeys
+                    )
+
+                    if (anyErrorResult != null) {
+                        consecutiveFailures++
+                        val rand = backoffJitterProvider().coerceIn(0.0, 1.0)
+                        nextDelayMs = if (anyErrorResult.retryAfterSeconds != null) {
+                            val retryMs = (anyErrorResult.retryAfterSeconds!! * 1000L)
+                                .coerceIn(MIN_POLL_INTERVAL_MS, MAX_BACKOFF_INTERVAL_MS)
+                            (retryMs + (rand * 950.0).toLong()).coerceAtMost(MAX_BACKOFF_INTERVAL_MS)
+                        } else {
+                            val factor = 1L shl (consecutiveFailures - 1).coerceAtMost(3)
+                            val rawBackoff = (basePollIntervalMs * factor).coerceAtMost(MAX_BACKOFF_INTERVAL_MS)
+                            val jitter = ((rand * 2.0 - 1.0) * 0.15 * rawBackoff).toLong()
+                            (rawBackoff + jitter).coerceIn(MIN_POLL_INTERVAL_MS, MAX_BACKOFF_INTERVAL_MS)
+                        }
                     }
                 }
 
@@ -730,29 +967,60 @@ class MapViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Interpolates every discovered bus along the route using the unmodified Phase 5/9 engine.
-     * Avoids artificial animations if a bus's GPS timestamp `dts` remained unchanged.
-     */
-    private fun interpolateRouteFleet(
+    private suspend fun loadVariantGeometryForPolling(routeId: Int, varId: Int): Pair<RoutePath, List<BusStop>>? {
+        val localStops = repository.getStopsForRouteVar(routeId, varId).firstOrNull() ?: emptyList()
+        val stops = if (localStops.isNotEmpty()) {
+            localStops
+        } else {
+            repository.syncStopsForRouteVar(routeId, varId)
+            repository.getStopsForRouteVar(routeId, varId).firstOrNull() ?: emptyList()
+        }
+        val localPath = repository.getRoutePath(routeId, varId).firstOrNull()
+        val path = if (localPath != null && localPath.points.size >= 2) {
+            localPath
+        } else {
+            repository.ensureRoutePath(routeId, varId)
+            repository.getRoutePath(routeId, varId).firstOrNull()
+        }
+        if (path == null || path.points.size < 2 || stops.isEmpty()) return null
+        val pair = path to stops
+        variantGeometryCache[routeId to varId] = pair
+        if (!variantMetaCache.containsKey(routeId to varId)) {
+            val r = repository.getRouteById(routeId).firstOrNull()
+            val v = repository.getVariantsForRoute(routeId).firstOrNull()?.firstOrNull { it.id == varId }
+            if (r != null) {
+                variantMetaCache[routeId to varId] = r.routeNo to (v?.shortName.orEmpty())
+            }
+        }
+        return pair
+    }
+
+    private fun interpolateFleetForVariant(
+        variantKey: Pair<Int, Int>,
         vehiclesTelemetry: List<RouteVehicleTelemetry>,
         path: RoutePath,
         stops: List<BusStop>
     ): List<RouteActiveVehicleUiModel> {
+        val prevTelemetryMap = previousTelemetryByRouteVar.getOrPut(variantKey) { LinkedHashMap() }
+        val prevInterpolatedMap = previousInterpolatedByRouteVar.getOrPut(variantKey) { LinkedHashMap() }
         val stopById = stops.associateBy { it.id }
         val resultList = ArrayList<RouteActiveVehicleUiModel>(vehiclesTelemetry.size)
         val nowMillis = System.currentTimeMillis()
+        val selectedForVariant = if (variantKey == (_activeRoute.value?.id?.let { rid ->
+                _activeVariant.value?.id?.let { vid -> rid to vid }
+            })
+        ) focusedSelectedStopId else null
 
         for (rawTelemetry in vehiclesTelemetry) {
             val telemetry = rawTelemetry.copy(
-                selectedStopId = focusedSelectedStopId,
+                selectedStopId = selectedForVariant,
                 renderedAtMillis = nowMillis
             )
             val plateKey = telemetry.plateNumber.trim().uppercase()
-            previousTelemetryByPlate[plateKey] = telemetry
+            prevTelemetryMap[plateKey] = telemetry
 
             val stop = stopById[telemetry.predictionTargetStopId] ?: continue
-            val prevPos = previousInterpolatedByPlate[plateKey]
+            val prevPos = prevInterpolatedMap[plateKey]
             val isFrozen = telemetry.consecutiveUnchangedPolls >= 2
 
             // Hold coordinates steady when EBMS dts tick did not change, while transparently
@@ -761,7 +1029,7 @@ class MapViewModel @Inject constructor(
                 prevPos != null &&
                 prevPos.gpsTimestampMillis == telemetry.gpsTimestampMillis &&
                 prevPos.targetStopId == telemetry.predictionTargetStopId &&
-                prevPos.selectedStopId == focusedSelectedStopId
+                prevPos.selectedStopId == selectedForVariant
             ) {
                 val updatedAge = telemetry.computeGpsAgeSeconds(nowMillis)
                 val updatedCategory = PositionCompensationEngine.classifyGpsLatency(updatedAge)
@@ -795,7 +1063,7 @@ class MapViewModel @Inject constructor(
                     currentTimeMillis = nowMillis,
                     routeStops = stops,
                     previousPosition = if (telemetry.isGpsTimestampUnchanged) null else prevPos,
-                    selectedStopId = focusedSelectedStopId,
+                    selectedStopId = selectedForVariant,
                     rawEtaSeconds = telemetry.etaSeconds,
                     isDirectionValid = true,
                     allowAdaptiveExtendedProjection = true,
@@ -808,8 +1076,8 @@ class MapViewModel @Inject constructor(
                     renderedAtMillis = System.currentTimeMillis(),
                     latencyCategory = interpolated.latencyCategory
                 )
-                previousTelemetryByPlate[plateKey] = renderedTelemetry
-                previousInterpolatedByPlate[plateKey] = interpolated
+                prevTelemetryMap[plateKey] = renderedTelemetry
+                prevInterpolatedMap[plateKey] = interpolated
                 resultList.add(RouteActiveVehicleUiModel(telemetry = renderedTelemetry, position = interpolated))
             }
         }
@@ -866,6 +1134,13 @@ class MapViewModel @Inject constructor(
         ) {
             _cameraMode.value = VehicleCameraMode.USER_CONTROLLED
         }
+        val dualMode = _dualTracking.value.cameraFocusMode
+        if (dualMode == DualCameraFocusMode.FOCUS_SLOT_1 ||
+            dualMode == DualCameraFocusMode.FOCUS_SLOT_2 ||
+            dualMode == DualCameraFocusMode.SHOW_BOTH
+        ) {
+            _dualTracking.update { it.copy(cameraFocusMode = DualCameraFocusMode.USER_CONTROLLED) }
+        }
     }
 
     fun clearCameraWarning() {
@@ -883,7 +1158,10 @@ class MapViewModel @Inject constructor(
             lat in 8.0..13.0 && lng in 104.0..109.0
     }
 
-    private fun RouteActiveVehicleUiModel.toTrackedVehicleState(): TrackedVehicleState {
+    private fun RouteActiveVehicleUiModel.toTrackedVehicleState(
+        routeNoOverride: String? = null,
+        variantShortNameOverride: String? = null
+    ): TrackedVehicleState {
         val activeSelectedId = focusedSelectedStopId ?: position.selectedStopId
         val activeSelectedName = focusedSelectedStopName ?: position.selectedStopName
         val displayStopId = activeSelectedId ?: position.nextStopId ?: telemetry.checkpointStopId
@@ -902,6 +1180,13 @@ class MapViewModel @Inject constructor(
         } else {
             position.etaToNextStopSeconds
         }
+        val varMeta = variantMetaCache[telemetry.routeId to telemetry.varId]
+        val resolvedRouteNo = routeNoOverride?.takeIf { it.isNotBlank() }
+            ?: varMeta?.first?.takeIf { it.isNotBlank() }
+            ?: _activeRoute.value?.takeIf { it.id == telemetry.routeId }?.routeNo.orEmpty()
+        val resolvedShortName = variantShortNameOverride?.takeIf { it.isNotBlank() }
+            ?: varMeta?.second?.takeIf { it.isNotBlank() }
+            ?: _activeVariant.value?.takeIf { it.routeId == telemetry.routeId && it.id == telemetry.varId }?.shortName.orEmpty()
         val renderedAt = System.currentTimeMillis()
         return TrackedVehicleState(
             routeId = telemetry.routeId,
@@ -922,8 +1207,8 @@ class MapViewModel @Inject constructor(
             lng = position.lng,
             bearing = position.bearing,
             updatedAtMillis = renderedAt,
-            routeNo = _activeRoute.value?.routeNo.orEmpty(),
-            variantShortName = _activeVariant.value?.shortName.orEmpty(),
+            routeNo = resolvedRouteNo,
+            variantShortName = resolvedShortName,
             selectedStopId = activeSelectedId,
             selectedStopName = activeSelectedName,
             distanceToSelectedStopMeters = position.distanceToSelectedStopMeters,
@@ -1173,10 +1458,436 @@ class MapViewModel @Inject constructor(
         _cameraWarningMessage.value = null
     }
 
+    // --- Feature C (v1.2.0): Dual Vehicle Tracking ---
+
+    private fun syncDualSlotsAfterPoll(
+        polledKeys: Set<Pair<Int, Int>>,
+        updatedModelsByKey: Map<Pair<Int, Int>, List<RouteActiveVehicleUiModel>>,
+        erroredKeys: Set<Pair<Int, Int>>
+    ) {
+        _dualTracking.update { cur ->
+            val updatedSlot1 = cur.slot1?.let { updateDualSlotFromPoll(it, polledKeys, updatedModelsByKey, erroredKeys) }
+            val updatedSlot2 = cur.slot2?.let { updateDualSlotFromPoll(it, polledKeys, updatedModelsByKey, erroredKeys) }
+            cur.copy(slot1 = updatedSlot1, slot2 = updatedSlot2)
+        }
+    }
+
+    private fun updateDualSlotFromPoll(
+        slot: DualTrackedBus,
+        polledKeys: Set<Pair<Int, Int>>,
+        updatedModelsByKey: Map<Pair<Int, Int>, List<RouteActiveVehicleUiModel>>,
+        erroredKeys: Set<Pair<Int, Int>>
+    ): DualTrackedBus {
+        val key = slot.vehicle.routeId to slot.vehicle.varId
+        if (key !in polledKeys) return slot
+        if (key in erroredKeys) {
+            return slot.copy(status = DualSlotStatus.STALE)
+        }
+        val models = updatedModelsByKey[key] ?: return slot
+        val targetNorm = LicensePlateNormalizer.normalize(slot.vehicle.plateNumber)
+        val match = models.firstOrNull {
+            LicensePlateNormalizer.normalize(it.telemetry.plateNumber) == targetNorm
+        }
+        return if (match != null) {
+            val freshTracked = match.toTrackedVehicleState(
+                routeNoOverride = slot.vehicle.routeNo,
+                variantShortNameOverride = slot.vehicle.variantShortName
+            )
+            val newStatus = if (
+                match.telemetry.freshnessState == GpsFreshnessState.STALE ||
+                freshTracked.latencyCategory == GpsLatencyCategory.STALE ||
+                freshTracked.isAgedAdaptiveProjection
+            ) {
+                DualSlotStatus.STALE
+            } else {
+                DualSlotStatus.LIVE
+            }
+            slot.copy(
+                vehicle = freshTracked,
+                status = newStatus,
+                consecutiveMisses = 0
+            )
+        } else {
+            val misses = slot.consecutiveMisses + 1
+            val newStatus = if (misses >= 2) DualSlotStatus.SIGNAL_LOST else DualSlotStatus.STALE
+            slot.copy(
+                status = newStatus,
+                consecutiveMisses = misses
+            )
+        }
+    }
+
+    fun assignDualVehicle(slotIndex: Int, summary: ActiveVehicleSummary) {
+        if (slotIndex !in 1..2) return
+        val normPlate = summary.normalizedPlate.ifBlank { LicensePlateNormalizer.normalize(summary.plateNumber) }
+        if (normPlate.isBlank()) return
+
+        variantMetaCache[summary.routeId to summary.varId] = summary.routeNo to summary.directionName
+
+        // If already in the active routeVehicles list in memory, resolve immediately without async wait
+        val immediateMatch = _routeVehicles.value.firstOrNull {
+            it.telemetry.routeId == summary.routeId &&
+                it.telemetry.varId == summary.varId &&
+                LicensePlateNormalizer.normalize(it.telemetry.plateNumber) == normPlate
+        }
+        if (immediateMatch != null) {
+            val tracked = immediateMatch.toTrackedVehicleState(
+                routeNoOverride = summary.routeNo,
+                variantShortNameOverride = summary.directionName
+            )
+            commitDualSlotAssignment(slotIndex, tracked, DualSlotStatus.LIVE)
+            return
+        }
+
+        val assignJob = viewModelScope.launch {
+            val key = summary.routeId to summary.varId
+            val geom = variantGeometryCache[key] ?: loadVariantGeometryForPolling(summary.routeId, summary.varId)
+            val path = geom?.first
+            val stops = geom?.second.orEmpty()
+            val checkpointStop = repository.getStopById(summary.checkpointStopId).firstOrNull()
+                ?: stops.firstOrNull { it.id == summary.checkpointStopId }
+
+            val nowMs = System.currentTimeMillis()
+            val interpolated = if (path != null && path.points.size >= 2 && checkpointStop != null && isValidCoordinate(checkpointStop.lat, checkpointStop.lng)) {
+                VehicleInterpolationEngine.interpolatePosition(
+                    polylinePoints = path.points,
+                    targetStopLocation = LatLngPoint(checkpointStop.lat, checkpointStop.lng),
+                    targetStopId = summary.checkpointStopId,
+                    distanceToStopMeters = summary.distanceMeters,
+                    plateNumber = summary.plateNumber,
+                    speedKmH = summary.speedKmH,
+                    timestampIso = summary.gpsTimestampIso,
+                    responseReceivedAtMillis = nowMs,
+                    currentTimeMillis = nowMs,
+                    routeStops = stops,
+                    previousPosition = null,
+                    selectedStopId = summary.checkpointStopId,
+                    rawEtaSeconds = summary.etaSeconds,
+                    isDirectionValid = true,
+                    allowAdaptiveExtendedProjection = true
+                )
+            } else null
+
+            val tracked = if (interpolated != null && isValidCoordinate(interpolated.lat, interpolated.lng)) {
+                TrackedVehicleState(
+                    routeId = summary.routeId,
+                    varId = summary.varId,
+                    stopId = summary.checkpointStopId,
+                    stopName = interpolated.nextStopName ?: summary.checkpointStopName,
+                    plateNumber = summary.formattedPlate.ifBlank { LicensePlateNormalizer.formatDisplay(summary.plateNumber) },
+                    speedKmH = summary.speedKmH,
+                    rawDistanceMeters = summary.distanceMeters,
+                    effectiveDistanceMeters = interpolated.distanceToNextStopMeters ?: interpolated.effectiveDistanceMeters,
+                    projectedDistanceMeters = interpolated.projectedDistanceMeters,
+                    etaSeconds = interpolated.etaToNextStopSeconds ?: summary.etaSeconds,
+                    timestampIso = summary.gpsTimestampIso,
+                    gpsAgeSeconds = interpolated.gpsAgeSeconds,
+                    compensationStatus = interpolated.compensationStatus,
+                    lat = interpolated.lat,
+                    lng = interpolated.lng,
+                    bearing = interpolated.bearing,
+                    updatedAtMillis = nowMs,
+                    routeNo = summary.routeNo,
+                    variantShortName = summary.directionName,
+                    nextStopId = interpolated.nextStopId,
+                    nextStopName = interpolated.nextStopName,
+                    distanceToNextStopMeters = interpolated.distanceToNextStopMeters,
+                    etaToNextStopSeconds = interpolated.etaToNextStopSeconds,
+                    checkpointStopId = summary.checkpointStopId,
+                    predictionTargetStopId = summary.checkpointStopId,
+                    gpsTimestampMillis = interpolated.gpsTimestampMillis ?: summary.gpsTimestampMillis,
+                    latencyCategory = interpolated.latencyCategory,
+                    arrivalStatus = interpolated.arrivalStatus,
+                    positionSource = interpolated.positionSource,
+                    hasValidHeading = interpolated.hasValidHeading,
+                    isAgedAdaptiveProjection = interpolated.isAgedAdaptiveProjection
+                )
+            } else if (checkpointStop != null && isValidCoordinate(checkpointStop.lat, checkpointStop.lng)) {
+                TrackedVehicleState(
+                    routeId = summary.routeId,
+                    varId = summary.varId,
+                    stopId = summary.checkpointStopId,
+                    stopName = checkpointStop.name,
+                    plateNumber = summary.formattedPlate.ifBlank { LicensePlateNormalizer.formatDisplay(summary.plateNumber) },
+                    speedKmH = summary.speedKmH,
+                    rawDistanceMeters = summary.distanceMeters,
+                    effectiveDistanceMeters = summary.distanceMeters,
+                    projectedDistanceMeters = summary.distanceMeters,
+                    etaSeconds = summary.etaSeconds.takeIf { it > 0 },
+                    timestampIso = summary.gpsTimestampIso,
+                    gpsAgeSeconds = summary.gpsTimestampMillis?.let { ((nowMs - it) / 1000L).coerceAtLeast(0L) } ?: 0L,
+                    compensationStatus = CompensationStatus.STALE_DATA,
+                    lat = checkpointStop.lat,
+                    lng = checkpointStop.lng,
+                    bearing = 0f,
+                    updatedAtMillis = nowMs,
+                    routeNo = summary.routeNo,
+                    variantShortName = summary.directionName,
+                    nextStopId = summary.checkpointStopId,
+                    nextStopName = checkpointStop.name,
+                    etaToNextStopSeconds = summary.etaSeconds.takeIf { it > 0 },
+                    checkpointStopId = summary.checkpointStopId,
+                    predictionTargetStopId = summary.checkpointStopId,
+                    gpsTimestampMillis = summary.gpsTimestampMillis,
+                    latencyCategory = summary.latencyCategory,
+                    arrivalStatus = VehicleArrivalStatus.UNKNOWN,
+                    positionSource = PositionSource.HELD_AT_LAST_VALID_GPS,
+                    hasValidHeading = false
+                )
+            } else {
+                _cameraWarningMessage.value = "Chưa đủ dữ liệu tọa độ tuyến ${summary.routeNo} cho xe ${summary.formattedPlate}"
+                return@launch
+            }
+
+            val initialStatus = if (tracked.latencyCategory == GpsLatencyCategory.STALE) {
+                DualSlotStatus.STALE
+            } else {
+                DualSlotStatus.LIVE
+            }
+            commitDualSlotAssignment(slotIndex, tracked, initialStatus)
+        }
+        if (slotIndex == 1) {
+            dualAssignSlot1Job?.cancel()
+            dualAssignSlot1Job = assignJob
+        } else {
+            dualAssignSlot2Job?.cancel()
+            dualAssignSlot2Job = assignJob
+        }
+    }
+
+    fun assignDualVehicleFromTracked(slotIndex: Int, tracked: TrackedVehicleState) {
+        if (slotIndex !in 1..2) return
+        val status = if (tracked.latencyCategory == GpsLatencyCategory.STALE) {
+            DualSlotStatus.STALE
+        } else {
+            DualSlotStatus.LIVE
+        }
+        commitDualSlotAssignment(slotIndex, tracked, status)
+    }
+
+    private fun commitDualSlotAssignment(
+        slotIndex: Int,
+        tracked: TrackedVehicleState,
+        status: DualSlotStatus
+    ) {
+        val normNew = LicensePlateNormalizer.normalize(tracked.plateNumber)
+        _dualTracking.update { cur ->
+            val cleanedSlot1 = cur.slot1?.takeIf {
+                slotIndex != 2 || LicensePlateNormalizer.normalize(it.vehicle.plateNumber) != normNew
+            }
+            val cleanedSlot2 = cur.slot2?.takeIf {
+                slotIndex != 1 || LicensePlateNormalizer.normalize(it.vehicle.plateNumber) != normNew
+            }
+            val assignedBus = DualTrackedBus(
+                slotIndex = slotIndex,
+                vehicle = tracked,
+                status = status,
+                consecutiveMisses = 0
+            )
+            val nextSlot1 = if (slotIndex == 1) assignedBus else cleanedSlot1
+            val nextSlot2 = if (slotIndex == 2) assignedBus else cleanedSlot2
+            val nextMode = when {
+                nextSlot1 != null && nextSlot2 != null -> DualCameraFocusMode.SHOW_BOTH
+                slotIndex == 1 -> DualCameraFocusMode.FOCUS_SLOT_1
+                else -> DualCameraFocusMode.FOCUS_SLOT_2
+            }
+            cur.copy(
+                slot1 = nextSlot1,
+                slot2 = nextSlot2,
+                cameraFocusMode = nextMode,
+                cameraRequestId = cur.cameraRequestId + 1L,
+                isComparisonExpanded = true
+            )
+        }
+        if (isMapInForeground) {
+            ensureUnifiedPollingRunning(newTargetKey = tracked.routeId to tracked.varId)
+        }
+    }
+
+    fun removeDualVehicle(slotIndex: Int) {
+        _dualTracking.update { cur ->
+            val next1 = if (slotIndex == 1) null else cur.slot1
+            val next2 = if (slotIndex == 2) null else cur.slot2
+            val nextMode = when {
+                next1 == null && next2 == null -> DualCameraFocusMode.NONE
+                next1 != null && next2 == null -> DualCameraFocusMode.FOCUS_SLOT_1
+                next1 == null && next2 != null -> DualCameraFocusMode.FOCUS_SLOT_2
+                else -> cur.cameraFocusMode
+            }
+            cur.copy(
+                slot1 = next1,
+                slot2 = next2,
+                cameraFocusMode = nextMode,
+                cameraRequestId = if (next1 == null && next2 == null) cur.cameraRequestId else cur.cameraRequestId + 1L
+            )
+        }
+        if (!_dualTracking.value.hasAnySlot && (_activeRoute.value == null || _activeVariant.value == null)) {
+            routePollingJob?.cancel()
+            routePollingJob = null
+            activePollingRouteVar = null
+        }
+    }
+
+    fun swapDualSlots() {
+        _dualTracking.update { cur ->
+            cur.copy(
+                slot1 = cur.slot2?.copy(slotIndex = 1),
+                slot2 = cur.slot1?.copy(slotIndex = 2),
+                cameraRequestId = cur.cameraRequestId + 1L
+            )
+        }
+    }
+
+    fun clearAllDualVehicles() {
+        dualAssignSlot1Job?.cancel()
+        dualAssignSlot2Job?.cancel()
+        activePolledTargetKeys = emptySet()
+        _dualTracking.value = DualVehicleTrackingState()
+        if (_activeRoute.value == null || _activeVariant.value == null) {
+            routePollingJob?.cancel()
+            routePollingJob = null
+            activePollingRouteVar = null
+        }
+    }
+
+    fun focusDualSlot(slotIndex: Int) {
+        val cur = _dualTracking.value
+        val target = if (slotIndex == 1) cur.slot1 else cur.slot2
+        if (target == null) return
+        if (!isValidCoordinate(target.vehicle.lat, target.vehicle.lng)) {
+            _cameraWarningMessage.value = "Chưa có tọa độ hợp lệ cho Xe $slotIndex"
+            return
+        }
+        val mode = if (slotIndex == 1) DualCameraFocusMode.FOCUS_SLOT_1 else DualCameraFocusMode.FOCUS_SLOT_2
+        _dualTracking.update {
+            it.copy(
+                cameraFocusMode = mode,
+                cameraRequestId = it.cameraRequestId + 1L
+            )
+        }
+    }
+
+    fun focusBothDualVehicles() {
+        val cur = _dualTracking.value
+        if (!cur.isDualActive) return
+        _dualTracking.update {
+            it.copy(
+                cameraFocusMode = DualCameraFocusMode.SHOW_BOTH,
+                cameraRequestId = it.cameraRequestId + 1L
+            )
+        }
+    }
+
+    fun toggleDualComparisonExpanded() {
+        _dualTracking.update { it.copy(isComparisonExpanded = !it.isComparisonExpanded) }
+    }
+
+    fun discoverRouteVehiclesForPicker(route: Route) {
+        pickerDiscoveryJob?.cancel()
+        pickerDiscoveryJob = viewModelScope.launch {
+            _pickerDiscovery.value = PickerRouteDiscoveryState(
+                routeId = route.id,
+                routeNo = route.routeNo,
+                isLoading = true
+            )
+            val variants = repository.getVariantsForRoute(route.id).firstOrNull().orEmpty()
+                .ifEmpty {
+                    repository.syncRouteDetailAndVariants(route.id)
+                    repository.getVariantsForRoute(route.id).firstOrNull().orEmpty()
+                }
+            val targetVariant = variants.firstOrNull { it.isOutbound } ?: variants.firstOrNull()
+            if (targetVariant == null) {
+                _pickerDiscovery.value = PickerRouteDiscoveryState(
+                    routeId = route.id,
+                    routeNo = route.routeNo,
+                    isLoading = false,
+                    message = "Không tìm thấy chiều chạy cho tuyến ${route.routeNo}"
+                )
+                return@launch
+            }
+            variantMetaCache[route.id to targetVariant.id] = route.routeNo to targetVariant.shortName
+            val geom = variantGeometryCache[route.id to targetVariant.id]
+                ?: loadVariantGeometryForPolling(route.id, targetVariant.id)
+            val stops = geom?.second.orEmpty()
+            if (stops.isEmpty()) {
+                _pickerDiscovery.value = PickerRouteDiscoveryState(
+                    routeId = route.id,
+                    routeNo = route.routeNo,
+                    isLoading = false,
+                    message = "Chưa có danh sách trạm cho tuyến ${route.routeNo}"
+                )
+                return@launch
+            }
+
+            when (val res = repository.fetchRouteVariantVehicles(route.id, targetVariant.id, stops, emptyMap())) {
+                is NetworkResult.Success -> {
+                    ActiveFleetRegistry.recordFleet(
+                        telemetries = res.data.vehicles,
+                        routeNo = route.routeNo,
+                        routeName = route.name,
+                        directionName = targetVariant.shortName
+                    )
+                    val summaries = res.data.vehicles.map { t ->
+                        ActiveVehicleSummary(
+                            plateNumber = t.plateNumber,
+                            formattedPlate = t.formattedPlate,
+                            normalizedPlate = LicensePlateNormalizer.normalize(t.plateNumber),
+                            routeId = t.routeId,
+                            routeNo = route.routeNo,
+                            routeName = route.name,
+                            varId = t.varId,
+                            directionName = targetVariant.shortName,
+                            checkpointStopId = t.checkpointStopId,
+                            checkpointStopName = t.checkpointStopName,
+                            distanceMeters = t.rawDistanceMeters,
+                            speedKmH = t.speedKmH,
+                            etaSeconds = t.etaSeconds,
+                            gpsTimestampIso = t.gpsTimestampIso,
+                            gpsTimestampMillis = t.gpsTimestampMillis,
+                            lastSeenMillis = System.currentTimeMillis(),
+                            latencyCategory = t.latencyCategory
+                        )
+                    }
+                    _pickerDiscovery.value = PickerRouteDiscoveryState(
+                        routeId = route.id,
+                        routeNo = route.routeNo,
+                        isLoading = false,
+                        discoveredVehicles = summaries,
+                        message = if (summaries.isEmpty()) "Hiện không có xe hoạt động trên tuyến ${route.routeNo}" else null
+                    )
+                }
+                is NetworkResult.Error -> {
+                    _pickerDiscovery.value = PickerRouteDiscoveryState(
+                        routeId = route.id,
+                        routeNo = route.routeNo,
+                        isLoading = false,
+                        message = "Không tải được xe trực tiếp cho tuyến ${route.routeNo}"
+                    )
+                }
+                is NetworkResult.Loading -> {}
+            }
+        }
+    }
+
+    fun clearPickerDiscovery() {
+        pickerDiscoveryJob?.cancel()
+        _pickerDiscovery.value = null
+    }
+
+    /**
+     * Observes the persisted last-seen sighting for [plate] from Room v5 (24h TTL) so
+     * VehicleTrackingScreen can honestly render LAST KNOWN when a bus is not live.
+     */
+    fun observeLastSeenVehicle(plate: String): kotlinx.coroutines.flow.Flow<com.hcmcbustracker.core.model.VehicleLastSeen?> =
+        repository.observeVehicleLastSeen(plate)
+
     override fun onCleared() {
         super.onCleared()
         routePollingJob?.cancel()
         routeJob?.cancel()
+        dualAssignSlot1Job?.cancel()
+        dualAssignSlot2Job?.cancel()
+        pickerDiscoveryJob?.cancel()
         stopsJob?.cancel()
         cameraDebounceJob?.cancel()
     }

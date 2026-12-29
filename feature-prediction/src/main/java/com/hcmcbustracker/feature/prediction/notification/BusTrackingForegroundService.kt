@@ -1,13 +1,16 @@
 package com.hcmcbustracker.feature.prediction.notification
 
+import android.Manifest
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.hcmcbustracker.core.database.repository.BusRepository
 import com.hcmcbustracker.core.model.ArrivalVehicle
 import com.hcmcbustracker.core.model.LicensePlateNormalizer
@@ -19,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -154,12 +158,18 @@ class BusTrackingForegroundService : Service() {
         }
 
         trackingJob = serviceScope.launch {
+            val prefs = repository.getUserPreferences().firstOrNull()
+            val resolvedTimeMinutes = if (timeThresholdMinutes > 0) timeThresholdMinutes else (prefs?.alertTimeMinutes ?: 5)
+            val resolvedDistMeters = if (distanceThresholdMeters > 0.0) distanceThresholdMeters else (prefs?.alertDistanceMeters ?: 1000.0)
+            val stopNotificationsAllowed = prefs == null ||
+                (prefs.notificationsEnabled && stopId !in prefs.disabledStopNotificationIds)
+
             val startTime = System.currentTimeMillis()
             val thresholds = ArrivalAlertThresholds(
-                enableTimeThreshold = timeThresholdMinutes > 0,
-                timeThresholdMinutes = timeThresholdMinutes,
-                enableDistanceThreshold = distanceThresholdMeters > 0,
-                distanceThresholdMeters = distanceThresholdMeters
+                enableTimeThreshold = resolvedTimeMinutes > 0,
+                timeThresholdMinutes = resolvedTimeMinutes,
+                enableDistanceThreshold = resolvedDistMeters > 0,
+                distanceThresholdMeters = resolvedDistMeters
             )
 
             var alertSent = false
@@ -191,10 +201,25 @@ class BusTrackingForegroundService : Service() {
                                 statusText = "Còn ${matchingVehicle.formattedDistance} (~${matchingVehicle.formattedEta})",
                                 cancelIntent = cancelIntent
                             ).build()
-                            NotificationManagerCompat.from(this@BusTrackingForegroundService).notify(NOTIFICATION_ID, updatedNotif)
+                            val canPostNotification = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                                ContextCompat.checkSelfPermission(
+                                    this@BusTrackingForegroundService,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+                            if (canPostNotification) {
+                                try {
+                                    NotificationManagerCompat.from(this@BusTrackingForegroundService)
+                                        .notify(NOTIFICATION_ID, updatedNotif)
+                                } catch (_: SecurityException) {
+                                    // Permission revoked asynchronously at runtime
+                                }
+                            }
 
-                            // Check arrival alert condition
-                            if (!alertSent && notificationManager.canSendAlert(stopId, routeNo, matchingVehicle, thresholds = thresholds)) {
+                            // Check arrival alert condition & user notification preferences
+                            if (stopNotificationsAllowed &&
+                                !alertSent &&
+                                notificationManager.canSendAlert(stopId, routeNo, matchingVehicle, thresholds = thresholds)
+                            ) {
                                 val sent = notificationManager.sendArrivalAlert(
                                     stopName = stopName,
                                     stopId = stopId,

@@ -133,22 +133,24 @@ object RoutePathGeoJsonConverter {
         vehicles: List<com.hcmcbustracker.feature.map.RouteActiveVehicleUiModel>,
         selectedPlate: String?,
         fallbackTracked: com.hcmcbustracker.feature.map.TrackedVehicleState? = null,
-        bearingOverrides: Map<String, Float> = emptyMap()
+        bearingOverrides: Map<String, Float> = emptyMap(),
+        dualSlot1: com.hcmcbustracker.feature.map.TrackedVehicleState? = null,
+        dualSlot2: com.hcmcbustracker.feature.map.TrackedVehicleState? = null
     ): FeatureCollection {
-        val features = ArrayList<Feature>(vehicles.size + 1)
+        val features = ArrayList<Feature>(vehicles.size + 3)
         val seenPlates = HashSet<String>()
 
         for (item in vehicles) {
             val t = item.telemetry
             val pos = item.position
             if (!isValidCoordinate(pos.lat, pos.lng)) continue
-            val normPlate = t.plateNumber.trim().uppercase()
-            val canonicalPlateKey = normPlate.replace("-", "").replace(".", "").replace(" ", "")
+            val canonicalPlateKey = normalizePlateKey(t.plateNumber)
             seenPlates.add(canonicalPlateKey)
-            val isSel = selectedPlate != null && (
+            val dualSlot = resolveDualSlot(canonicalPlateKey, dualSlot1, dualSlot2)
+            val isSel = dualSlot != 0 || (selectedPlate != null && (
                 t.plateNumber.equals(selectedPlate, ignoreCase = true) ||
                     t.formattedPlate.equals(selectedPlate, ignoreCase = true)
-                )
+                ))
             val freshTier = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.mapFreshTier(
                 t.freshnessState,
                 pos.latencyCategory,
@@ -186,22 +188,27 @@ object RoutePathGeoJsonConverter {
                 freshTier = freshTier,
                 statusBadge = statusBadge,
                 hasHeading = pos.hasValidHeading,
-                isPredictedOrInterpolated = isPred
+                isPredictedOrInterpolated = isPred,
+                dualSlot = dualSlot
             )
             val shortPlate = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.formatShortPlate(t.formattedPlate)
             val shortLabelId = com.hcmcbustracker.feature.map.render.LabelIconSpec(
                 text = shortPlate,
                 tier = com.hcmcbustracker.feature.map.render.LabelZoomTier.SHORT,
                 isSelected = isSel,
-                isStale = isStale
+                isStale = isStale,
+                dualSlot = dualSlot
             ).toIconId()
             val fullLabelId = com.hcmcbustracker.feature.map.render.LabelIconSpec(
                 text = t.formattedPlate,
                 tier = com.hcmcbustracker.feature.map.render.LabelZoomTier.FULL,
                 isSelected = isSel,
-                isStale = isStale
+                isStale = isStale,
+                dualSlot = dualSlot
             ).toIconId()
             val sortKey = when {
+                dualSlot == 1 -> 1200.0
+                dualSlot == 2 -> 1100.0
                 isSel -> 1000.0
                 pos.arrivalStatus == com.hcmcbustracker.core.model.VehicleArrivalStatus.ARRIVING_AT_STOP ||
                     pos.arrivalStatus == com.hcmcbustracker.core.model.VehicleArrivalStatus.AT_STOP -> 200.0
@@ -209,6 +216,7 @@ object RoutePathGeoJsonConverter {
                 else -> 20.0
             }
 
+            f.addNumberProperty("dual_slot", dualSlot)
             f.addStringProperty("raw_plate", t.plateNumber)
             f.addStringProperty("arrow_icon_id", buildBusArrowIconId(pos.hasValidHeading, isSel, isStale))
             val labelId = buildBusLabelIconId(t.formattedPlate, isSel, isStale)
@@ -225,85 +233,126 @@ object RoutePathGeoJsonConverter {
             features.add(f)
         }
 
-        if (fallbackTracked != null && isValidCoordinate(fallbackTracked.lat, fallbackTracked.lng)) {
-            val fbNorm = fallbackTracked.plateNumber.trim().uppercase().replace("-", "").replace(".", "").replace(" ", "")
-            val alreadyPresent = seenPlates.contains(fbNorm)
-            if (!alreadyPresent) {
-                val freshTier = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.mapFreshTier(
-                    if (fallbackTracked.latencyCategory == com.hcmcbustracker.core.model.GpsLatencyCategory.STALE) {
-                        com.hcmcbustracker.core.model.GpsFreshnessState.STALE
-                    } else {
-                        com.hcmcbustracker.core.model.GpsFreshnessState.FRESH
-                    },
-                    fallbackTracked.latencyCategory,
-                    fallbackTracked.positionSource
-                )
-                val statusBadge = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.mapStatusBadge(
-                    fallbackTracked.arrivalStatus,
-                    freshTier,
-                    fallbackTracked.hasValidHeading
-                )
-                val fbStale = freshTier == com.hcmcbustracker.feature.map.render.CoachFreshTier.STALE_OR_HELD
-                val isPred = fallbackTracked.positionSource != com.hcmcbustracker.core.model.PositionSource.HELD_AT_LAST_VALID_GPS
-                val effectiveBearing = if (fallbackTracked.hasValidHeading) {
-                    com.hcmcbustracker.feature.map.render.BearingSmoother.normalizeBearing(
-                        bearingOverrides[fbNorm] ?: fallbackTracked.bearing
-                    )
-                } else {
-                    0f
-                }
+        val standaloneTracked = buildList {
+            if (dualSlot1 != null) add(1 to dualSlot1)
+            if (dualSlot2 != null) add(2 to dualSlot2)
+            if (fallbackTracked != null) {
+                val fbSlot = resolveDualSlot(normalizePlateKey(fallbackTracked.plateNumber), dualSlot1, dualSlot2)
+                if (fbSlot == 0) add(0 to fallbackTracked)
+            }
+        }
 
-                val f = toVehicleFeature(
-                    lat = fallbackTracked.lat,
-                    lng = fallbackTracked.lng,
-                    plate = fallbackTracked.plateNumber,
-                    bearing = effectiveBearing,
-                    speedKmH = fallbackTracked.speedKmH,
-                    isStationary = fallbackTracked.speedKmH <= 1.5,
-                    statusLabel = fallbackTracked.compensationStatus.name,
-                    isSelected = true,
-                    isStale = fbStale,
-                    hasHeading = fallbackTracked.hasValidHeading
-                )
-                val coachSpec = com.hcmcbustracker.feature.map.render.CoachIconSpec(
-                    isSelected = true,
-                    freshTier = freshTier,
-                    statusBadge = statusBadge,
-                    hasHeading = fallbackTracked.hasValidHeading,
-                    isPredictedOrInterpolated = isPred
-                )
-                val shortPlate = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.formatShortPlate(fallbackTracked.plateNumber)
-                val shortLabelId = com.hcmcbustracker.feature.map.render.LabelIconSpec(
-                    text = shortPlate,
-                    tier = com.hcmcbustracker.feature.map.render.LabelZoomTier.SHORT,
-                    isSelected = true,
-                    isStale = fbStale
-                ).toIconId()
-                val fullLabelId = com.hcmcbustracker.feature.map.render.LabelIconSpec(
-                    text = fallbackTracked.plateNumber,
-                    tier = com.hcmcbustracker.feature.map.render.LabelZoomTier.FULL,
-                    isSelected = true,
-                    isStale = fbStale
-                ).toIconId()
-
-                f.addStringProperty("raw_plate", fallbackTracked.plateNumber)
-                f.addStringProperty("arrow_icon_id", buildBusArrowIconId(fallbackTracked.hasValidHeading, isSelected = true, isStale = fbStale))
-                val labelId = buildBusLabelIconId(fallbackTracked.plateNumber, isSelected = true, isStale = fbStale)
-                f.addStringProperty("label_icon_id", labelId)
-                f.addStringProperty("icon_id", labelId)
-                f.addStringProperty("coach_icon_id", coachSpec.toIconId())
-                f.addStringProperty("short_plate", shortPlate)
-                f.addStringProperty("short_label_icon_id", shortLabelId)
-                f.addStringProperty("full_label_icon_id", fullLabelId)
-                f.addNumberProperty("sort_key", 1000.0)
-                f.addStringProperty("fresh_tier", freshTier.name)
-                f.addStringProperty("status_badge", statusBadge.name)
-                f.addStringProperty("position_source", fallbackTracked.positionSource.name)
-                features.add(f)
+        for ((slot, tracked) in standaloneTracked) {
+            if (!isValidCoordinate(tracked.lat, tracked.lng)) continue
+            val fbNorm = normalizePlateKey(tracked.plateNumber)
+            if (seenPlates.add(fbNorm)) {
+                features.add(buildTrackedFeature(tracked, slot, bearingOverrides))
             }
         }
 
         return FeatureCollection.fromFeatures(features)
+    }
+
+    private fun buildTrackedFeature(
+        tracked: com.hcmcbustracker.feature.map.TrackedVehicleState,
+        dualSlot: Int,
+        bearingOverrides: Map<String, Float>
+    ): Feature {
+        val fbNorm = normalizePlateKey(tracked.plateNumber)
+        val freshTier = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.mapFreshTier(
+            if (tracked.latencyCategory == com.hcmcbustracker.core.model.GpsLatencyCategory.STALE) {
+                com.hcmcbustracker.core.model.GpsFreshnessState.STALE
+            } else {
+                com.hcmcbustracker.core.model.GpsFreshnessState.FRESH
+            },
+            tracked.latencyCategory,
+            tracked.positionSource
+        )
+        val statusBadge = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.mapStatusBadge(
+            tracked.arrivalStatus,
+            freshTier,
+            tracked.hasValidHeading
+        )
+        val fbStale = freshTier == com.hcmcbustracker.feature.map.render.CoachFreshTier.STALE_OR_HELD
+        val isPred = tracked.positionSource != com.hcmcbustracker.core.model.PositionSource.HELD_AT_LAST_VALID_GPS
+        val effectiveBearing = if (tracked.hasValidHeading) {
+            com.hcmcbustracker.feature.map.render.BearingSmoother.normalizeBearing(
+                bearingOverrides[fbNorm] ?: tracked.bearing
+            )
+        } else {
+            0f
+        }
+
+        val f = toVehicleFeature(
+            lat = tracked.lat,
+            lng = tracked.lng,
+            plate = tracked.plateNumber,
+            bearing = effectiveBearing,
+            speedKmH = tracked.speedKmH,
+            isStationary = tracked.speedKmH <= 1.5,
+            statusLabel = tracked.compensationStatus.name,
+            isSelected = true,
+            isStale = fbStale,
+            hasHeading = tracked.hasValidHeading
+        )
+        val coachSpec = com.hcmcbustracker.feature.map.render.CoachIconSpec(
+            isSelected = true,
+            freshTier = freshTier,
+            statusBadge = statusBadge,
+            hasHeading = tracked.hasValidHeading,
+            isPredictedOrInterpolated = isPred,
+            dualSlot = dualSlot
+        )
+        val shortPlate = com.hcmcbustracker.feature.map.render.VehicleMarkerBitmapFactory.formatShortPlate(tracked.plateNumber)
+        val shortLabelId = com.hcmcbustracker.feature.map.render.LabelIconSpec(
+            text = shortPlate,
+            tier = com.hcmcbustracker.feature.map.render.LabelZoomTier.SHORT,
+            isSelected = true,
+            isStale = fbStale,
+            dualSlot = dualSlot
+        ).toIconId()
+        val fullLabelId = com.hcmcbustracker.feature.map.render.LabelIconSpec(
+            text = tracked.plateNumber,
+            tier = com.hcmcbustracker.feature.map.render.LabelZoomTier.FULL,
+            isSelected = true,
+            isStale = fbStale,
+            dualSlot = dualSlot
+        ).toIconId()
+        val sortKey = when (dualSlot) {
+            1 -> 1200.0
+            2 -> 1100.0
+            else -> 1000.0
+        }
+
+        f.addNumberProperty("dual_slot", dualSlot)
+        f.addStringProperty("raw_plate", tracked.plateNumber)
+        f.addStringProperty("arrow_icon_id", buildBusArrowIconId(tracked.hasValidHeading, isSelected = true, isStale = fbStale))
+        val labelId = buildBusLabelIconId(tracked.plateNumber, isSelected = true, isStale = fbStale)
+        f.addStringProperty("label_icon_id", labelId)
+        f.addStringProperty("icon_id", labelId)
+        f.addStringProperty("coach_icon_id", coachSpec.toIconId())
+        f.addStringProperty("short_plate", shortPlate)
+        f.addStringProperty("short_label_icon_id", shortLabelId)
+        f.addStringProperty("full_label_icon_id", fullLabelId)
+        f.addNumberProperty("sort_key", sortKey)
+        f.addStringProperty("fresh_tier", freshTier.name)
+        f.addStringProperty("status_badge", statusBadge.name)
+        f.addStringProperty("position_source", tracked.positionSource.name)
+        return f
+    }
+
+    private fun resolveDualSlot(
+        canonicalKey: String,
+        dualSlot1: com.hcmcbustracker.feature.map.TrackedVehicleState?,
+        dualSlot2: com.hcmcbustracker.feature.map.TrackedVehicleState?
+    ): Int {
+        if (dualSlot1 != null && normalizePlateKey(dualSlot1.plateNumber) == canonicalKey) return 1
+        if (dualSlot2 != null && normalizePlateKey(dualSlot2.plateNumber) == canonicalKey) return 2
+        return 0
+    }
+
+    private fun normalizePlateKey(raw: String): String {
+        return raw.trim().uppercase().replace("-", "").replace(".", "").replace(" ", "")
     }
 
     fun buildBusArrowIconId(hasHeading: Boolean, isSelected: Boolean, isStale: Boolean): String {

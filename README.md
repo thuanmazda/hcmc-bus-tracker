@@ -10,14 +10,31 @@
 
 Ứng dụng sử dụng nguồn dữ liệu mở/công khai từ hệ thống EBMS của Trung tâm Quản lý Giao thông công cộng TP.HCM (`https://apicms.ebms.vn`) kết hợp nền tảng bản đồ số nguồn mở **MapLibre Native SDK** (`11.5.2`) và nguồn bản đồ nền **OpenStreetMap / FPT STIS**.
 
-- **Phiên bản hiện tại:** `v1.1.0` (Build 2) — Xem chi tiết thay đổi tại [CHANGELOG.md](file:///e:/MultiGo%20Reworked/CHANGELOG.md)
-- **Kiểm thử tự động:** **42 test suites / 259 unit tests PASS (100%)**, Android Lint passed.
-- **Nghiệm thu thiết bị thật:** Đã nghiệm thu toàn diện trên thiết bị Android (`Xiaomi Mi 10S - M2102J2SC`, HyperOS 1.0 / Android 13, 440 dpi, AMOLED 90Hz).
+- **Phiên bản hiện tại:** `v1.3.1` (Build 7) — Xem chi tiết thay đổi tại [CHANGELOG.md](CHANGELOG.md)
+- **Kiểm thử tự động:** **65 test suites / 373 unit tests PASS (100%)** trên 14 Gradle modules, Android Lint vital passed.
+- **Nghiệm thu thiết bị thật:** Đã nghiệm thu trên thiết bị Android (`Xiaomi Mi 10S - M2102J2SC`, Android 13, `1080×2340`, 440 dpi, AMOLED 90Hz).
 - **Tải bản phát hành:** Tải APK chính thức đã ký số tại [GitHub Releases](https://github.com/thuanmazda/hcmc-bus-tracker/releases).
 
 ---
 
-## 2. NHỮNG ĐIỂM CẢI THIỆN NỔI BẬT TRÊN BẢN 1.1.0 SO VỚI 1.0.0 (WHAT'S NEW IN V1.1.0)
+## 2. NHỮNG ĐIỂM MỚI Ở BẢN 1.3.1 & HẠN CHẾ HIỆN TẠI (WHAT'S NEW IN V1.3.1)
+
+Phiên bản **1.3.1** là bản nâng cấp lớn về giao diện, kiến trúc 14 màn hình và tính năng chỉ đường A→B so với v1.1.0:
+
+### ✨ Các nâng cấp nổi bật
+- **Giao diện Saigon Transit 3.0 (Indigo/Navy):** Thiết kế lại toàn bộ 14 màn hình với tông màu Indigo/Navy chủ đạo, tách màu xanh lá riêng cho trạng thái xe `LIVE`, hỗ trợ Light/Dark Theme và điều hướng tinh gọn.
+- **Tìm lộ trình A→B & Chỉ đường từ địa chỉ cụ thể kèm giờ xe trực tiếp:** Hỗ trợ tìm địa chỉ TP.HCM (qua OpenStreetMap Nominatim/Photon + Android `Geocoder` + ghim trên bản đồ), tính toán lộ trình đa chặng (0–2 lần đổi tuyến) bằng RAPTOR và hiển thị tối đa 3 chuyến xe thực tế sắp tới trạm đón.
+- **Thông báo xe đến chọn biển số cụ thể & Gọn danh sách xe:** Mặc định hiển thị 4 xe gần nhất/tuyến kèm nút xổ xuống; hỗ trợ bật cảnh báo theo tuyến hoặc theo biển số xe cụ thể (`2 / 5 / 10 phút`) ngay từ danh bạ trạm, dự báo trạm, chi tiết hành trình và bản đồ.
+- **So sánh 2 tuyến & Theo dõi 2 xe song song:** Bổ sung màn hình so sánh 2 tuyến trên cùng bản đồ và theo dõi 2 xe thời gian thực qua một vòng polling chung.
+- **Kiểm tra cập nhật trong ứng dụng (`:core-updater`):** Kiểm tra bản phát hành mới từ GitHub Releases với xác thực 3 lớp (SHA-256, Package ID / anti-downgrade, chữ ký số).
+
+### ⚠️ Hạn chế còn tồn tại ở v1.3.1 (Cần tiếp tục cải thiện)
+- **Tìm kiếm địa chỉ cụ thể còn hạn chế:** Vì chưa tích hợp Google Places API thương mại và hiện dựa vào cơ sở dữ liệu mở OpenStreetMap (Nominatim/Photon) + Android `Geocoder`, nên độ phủ địa chỉ chưa rộng và chi tiết bằng Google Maps hay MultiGo; nhiều số nhà, hẻm nhỏ hoặc địa điểm cụ thể có thể hiển thị chưa rõ ràng hoặc chưa tìm thấy.
+- **Gợi ý sử dụng tạm thời:** Khi tìm kiếm địa chỉ bằng chữ chưa ra đúng điểm mong muốn, hãy bấm **`Chọn bản đồ`** để ghim tọa độ trực tiếp. Các phiên bản sau sẽ ưu tiên mở rộng và nâng cấp nguồn dữ liệu địa chỉ TP.HCM.
+
+---
+
+## 2.1. LỊCH SỬ CẢI TIẾN BẢN 1.1.0 SO VỚI 1.0.0
 
 Phiên bản **1.1.0** là bước nâng cấp toàn diện tập trung vào trải nghiệm thực tế, hoàn thiện thẩm mỹ giao diện, tối ưu hóa vòng đời tài nguyên và gia cố an ninh thông tin:
 
@@ -174,15 +191,20 @@ graph TD
     CoreDesignSystem --> CoreModel
 ```
 
-- **`:core-model`:** Domain models, `PositionCompensationEngine`, `ActiveFleetRegistry`, `LicensePlateNormalizer`, `SearchHistory`, `VehicleDataMerger`, `VietnameseNormalizer`.
-- **`:core-network`:** Retrofit 2, OkHttp 3, Kotlinx Serialization, `GlobalPollingCoordinator`, `AdaptiveConcurrencyController`, `SharedStopCoalescer`.
-- **`:core-database`:** Room Database v3, SQLite DAOs, `BusRepository`, `StaticDatasetManager`.
-- **`:core-designsystem`:** Jetpack Compose Material 3 components, Design Tokens, Dimens, Typography, Color Palettes (Light & Dark).
-- **`:feature-map`:** `MapScreen`, `MapViewModel`, `VehicleInterpolationEngine`, `VehicleMarkerBitmapFactory`, `MapLayerManager`, `VehicleRenderDiffer`, `VehicleTrackingSheet`.
-- **`:feature-route`:** Danh sách 181 tuyến, chi tiết lộ trình và biến thể lượt đi/lượt về.
-- **`:feature-search`:** Tìm kiếm tuyến, trạm, biển số xe với debounce và chuẩn hóa tiếng Việt.
-- **`:feature-prediction`:** Dự báo ETA thời gian thực, cá nhân hóa, quản lý thông báo xe sắp đến trạm.
-- **`:app`:** Application (`HcmcBusTrackerApp`), Hilt DI, `MainActivity` NavHost & NavigationShell.
+- **`:core-model`:** Domain models, `PositionCompensationEngine`, `KalmanAlongRouteFilter`, `ActiveFleetRegistry`, `LicensePlateNormalizer`, `SearchHistory`, `VehicleDataMerger`, `VietnameseNormalizer`.
+- **`:core-network`:** Retrofit 2, OkHttp 3, Kotlinx Serialization, EBMS API, OSM Nominatim/Photon & Google Places DTOs, `GlobalPollingCoordinator`, `AdaptiveConcurrencyController`, `SharedStopCoalescer`, `BackgroundBudgetLimiter`.
+- **`:core-database`:** Room Database v5, SQLite DAOs, `BusRepository`, `StaticDatasetManager`, `PassiveTransitCollector`.
+- **`:core-location`:** `UnifiedLocationRepository`, `UserLocationFilterEngine`, `CompassSensorSource`.
+- **`:core-routing`:** `TransitGraphBuilder`, `JourneyPlannerEngine` (RAPTOR), `JourneyLiveEtaEnricher`, `DynamicJourneyMonitor`, `RouteComparisonEngine`, `DualRouteLiveRaceCalculator`.
+- **`:core-updater`:** `GitHubReleaseUpdateClient`, `ApkIntegrityVerifier`, `ApkDownloadInstaller`, `AppUpdateCoordinator`.
+- **`:core-designsystem`:** Jetpack Compose Material 3 Saigon Transit 3.0 Design Tokens (Indigo/Navy + Green LIVE-only), Typography, Shapes, Components (Light & Dark).
+- **`:feature-map`:** `HomeScreen`, `MapScreen`, `MapViewModel`, `NearbyScreen`, `VehicleTrackingScreen`, `MapPointPickerScreen`, `DualVehicleTrackingUi`, `VehicleInterpolationEngine`, `MapLayerManager`.
+- **`:feature-journey`:** `JourneyPlannerScreen`, `JourneyDetailScreen`, `HybridAddressSearchRepository`, `JourneyAddressGeocoder`.
+- **`:feature-compare`:** `CompareRoutesScreen`, `CompareRoutesMap`, `CompareRoutesViewModel`.
+- **`:feature-route`:** Danh sách 182 tuyến, chi tiết lộ trình và biến thể lượt đi/lượt về.
+- **`:feature-search`:** Tìm kiếm tuyến, trạm, biển số xe và Danh bạ trạm dừng (`StopsScreen`).
+- **`:feature-prediction`:** Dự báo ETA thời gian thực (`StopPredictionScreen`, `StopWatchPickerSheet`), Đã lưu (`SavedScreen`), Cài đặt (`SettingsScreen`), `SmartTransitWatchService`.
+- **`:app`:** Application (`HcmcBusTrackerApp`), Hilt DI, `MainActivity`, `TransitNavHost` & `TransitNavigationShell` (14 màn hình).
 
 ---
 

@@ -109,4 +109,24 @@ class ActiveFleetRegistryTest {
         assertNotNull(ActiveFleetRegistry.findVehicleByPlate("50E-FRESH"))
         assertNull(ActiveFleetRegistry.findVehicleByPlate("50E-OLD"))
     }
+
+    @Test
+    fun fleetVersion_incrementsOnMutations() {
+        val v0 = ActiveFleetRegistry.fleetVersion.value
+        val veh = createTelemetry(plate = "50E-999.01")
+        ActiveFleetRegistry.recordVehicle(veh, routeNo = "01")
+        val v1 = ActiveFleetRegistry.fleetVersion.value
+        assertTrue(v1 > v0)
+
+        ActiveFleetRegistry.recordFleet(
+            listOf(createTelemetry(plate = "50E-999.02"), createTelemetry(plate = "50E-999.03")),
+            routeNo = "01"
+        )
+        val v2 = ActiveFleetRegistry.fleetVersion.value
+        assertTrue(v2 > v1)
+
+        ActiveFleetRegistry.clear()
+        val v3 = ActiveFleetRegistry.fleetVersion.value
+        assertTrue(v3 > v2)
+    }
 }

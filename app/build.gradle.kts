@@ -42,8 +42,8 @@ android {
         applicationId = "com.hcmcbustracker.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 7
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -66,7 +66,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
@@ -87,6 +88,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -94,7 +96,9 @@ gradle.taskGraph.whenReady {
     val isPackagingRelease = allTasks.any { task ->
         task.project == project && (
             task.name.equals("packageRelease", ignoreCase = true) ||
-            task.name.equals("assembleRelease", ignoreCase = true)
+            task.name.equals("assembleRelease", ignoreCase = true) ||
+            task.name.equals("bundleRelease", ignoreCase = true) ||
+            task.name.equals("signReleaseBundle", ignoreCase = true)
         )
     }
     if (isPackagingRelease) {
@@ -128,10 +132,15 @@ dependencies {
     implementation(project(":core-network"))
     implementation(project(":core-database"))
     implementation(project(":core-designsystem"))
+    implementation(project(":core-routing"))
+    implementation(project(":core-location"))
+    implementation(project(":core-updater"))
+    implementation(project(":feature-journey"))
     implementation(project(":feature-search"))
     implementation(project(":feature-route"))
     implementation(project(":feature-prediction"))
     implementation(project(":feature-map"))
+    implementation(project(":feature-compare"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -147,6 +156,9 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.hilt.navigation.compose)
+    implementation(libs.hilt.work)
+    ksp(libs.hilt.work.compiler)
+    implementation(libs.work.runtime.ktx)
 
     debugImplementation(libs.compose.ui.tooling)
 

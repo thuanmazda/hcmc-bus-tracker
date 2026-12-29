@@ -69,7 +69,8 @@ data class VehicleRenderSnapshot(
     val isSelected: Boolean,
     val coachIconId: String,
     val shortLabelIconId: String,
-    val fullLabelIconId: String
+    val fullLabelIconId: String,
+    val dualSlot: Int = 0
 )
 
 data class VehicleDiffResult(
@@ -108,27 +109,30 @@ object VehicleRenderDiffer {
         vehicles: List<RouteActiveVehicleUiModel>,
         selectedPlate: String?,
         fallbackTracked: TrackedVehicleState? = null,
-        bearingOverrides: Map<String, Float> = emptyMap()
+        bearingOverrides: Map<String, Float> = emptyMap(),
+        dualSlot1: TrackedVehicleState? = null,
+        dualSlot2: TrackedVehicleState? = null
     ): Map<String, VehicleRenderSnapshot> {
-        val map = LinkedHashMap<String, VehicleRenderSnapshot>(vehicles.size + 1)
+        val map = LinkedHashMap<String, VehicleRenderSnapshot>(vehicles.size + 3)
 
         for (item in vehicles) {
             val t = item.telemetry
             val p = item.position
             if (!isValidCoord(p.lat, p.lng)) continue
             val normKey = normalizeKey(t.plateNumber)
-            val isSel = selectedPlate != null && (
+            val dualSlot = resolveDualSlot(normKey, dualSlot1, dualSlot2)
+            val isSel = dualSlot != 0 || (selectedPlate != null && (
                 t.plateNumber.equals(selectedPlate, ignoreCase = true) ||
                     t.formattedPlate.equals(selectedPlate, ignoreCase = true)
-                )
+                ))
             val freshTier = VehicleMarkerBitmapFactory.mapFreshTier(t.freshnessState, p.latencyCategory, p.positionSource)
             val statusBadge = VehicleMarkerBitmapFactory.mapStatusBadge(p.arrivalStatus, freshTier, p.hasValidHeading)
             val isPred = p.positionSource != PositionSource.HELD_AT_LAST_VALID_GPS
-            val coachSpec = CoachIconSpec(isSel, freshTier, statusBadge, p.hasValidHeading, isPred)
+            val coachSpec = CoachIconSpec(isSel, freshTier, statusBadge, p.hasValidHeading, isPred, dualSlot)
             val isStale = freshTier == CoachFreshTier.STALE_OR_HELD
             val shortTxt = VehicleMarkerBitmapFactory.formatShortPlate(t.formattedPlate)
-            val shortSpec = LabelIconSpec(shortTxt, LabelZoomTier.SHORT, isSel, isStale)
-            val fullSpec = LabelIconSpec(t.formattedPlate, LabelZoomTier.FULL, isSel, isStale)
+            val shortSpec = LabelIconSpec(shortTxt, LabelZoomTier.SHORT, isSel, isStale, dualSlot)
+            val fullSpec = LabelIconSpec(t.formattedPlate, LabelZoomTier.FULL, isSel, isStale, dualSlot)
             val displayBearing = if (p.hasValidHeading) {
                 BearingSmoother.normalizeBearing(bearingOverrides[normKey] ?: p.bearing)
             } else {
@@ -149,50 +153,62 @@ object VehicleRenderDiffer {
                 isSelected = isSel,
                 coachIconId = coachSpec.toIconId(),
                 shortLabelIconId = shortSpec.toIconId(),
-                fullLabelIconId = fullSpec.toIconId()
+                fullLabelIconId = fullSpec.toIconId(),
+                dualSlot = dualSlot
             )
         }
 
-        if (fallbackTracked != null && isValidCoord(fallbackTracked.lat, fallbackTracked.lng)) {
-            val normFb = normalizeKey(fallbackTracked.plateNumber)
+        val standaloneSlots = buildList {
+            if (dualSlot1 != null) add(1 to dualSlot1)
+            if (dualSlot2 != null) add(2 to dualSlot2)
+            if (fallbackTracked != null) {
+                val fbSlot = resolveDualSlot(normalizeKey(fallbackTracked.plateNumber), dualSlot1, dualSlot2)
+                if (fbSlot == 0) add(0 to fallbackTracked)
+            }
+        }
+
+        for ((slot, tracked) in standaloneSlots) {
+            if (!isValidCoord(tracked.lat, tracked.lng)) continue
+            val normFb = normalizeKey(tracked.plateNumber)
             if (!map.containsKey(normFb)) {
                 val freshTier = VehicleMarkerBitmapFactory.mapFreshTier(
-                    if (fallbackTracked.latencyCategory == GpsLatencyCategory.STALE) GpsFreshnessState.STALE else GpsFreshnessState.FRESH,
-                    fallbackTracked.latencyCategory,
-                    fallbackTracked.positionSource
+                    if (tracked.latencyCategory == GpsLatencyCategory.STALE) GpsFreshnessState.STALE else GpsFreshnessState.FRESH,
+                    tracked.latencyCategory,
+                    tracked.positionSource
                 )
                 val statusBadge = VehicleMarkerBitmapFactory.mapStatusBadge(
-                    fallbackTracked.arrivalStatus,
+                    tracked.arrivalStatus,
                     freshTier,
-                    fallbackTracked.hasValidHeading
+                    tracked.hasValidHeading
                 )
-                val isPred = fallbackTracked.positionSource != PositionSource.HELD_AT_LAST_VALID_GPS
-                val coachSpec = CoachIconSpec(true, freshTier, statusBadge, fallbackTracked.hasValidHeading, isPred)
+                val isPred = tracked.positionSource != PositionSource.HELD_AT_LAST_VALID_GPS
+                val coachSpec = CoachIconSpec(true, freshTier, statusBadge, tracked.hasValidHeading, isPred, slot)
                 val isStale = freshTier == CoachFreshTier.STALE_OR_HELD
-                val shortTxt = VehicleMarkerBitmapFactory.formatShortPlate(fallbackTracked.plateNumber)
-                val shortSpec = LabelIconSpec(shortTxt, LabelZoomTier.SHORT, true, isStale)
-                val fullSpec = LabelIconSpec(fallbackTracked.plateNumber, LabelZoomTier.FULL, true, isStale)
-                val displayBearing = if (fallbackTracked.hasValidHeading) {
-                    BearingSmoother.normalizeBearing(bearingOverrides[normFb] ?: fallbackTracked.bearing)
+                val shortTxt = VehicleMarkerBitmapFactory.formatShortPlate(tracked.plateNumber)
+                val shortSpec = LabelIconSpec(shortTxt, LabelZoomTier.SHORT, true, isStale, slot)
+                val fullSpec = LabelIconSpec(tracked.plateNumber, LabelZoomTier.FULL, true, isStale, slot)
+                val displayBearing = if (tracked.hasValidHeading) {
+                    BearingSmoother.normalizeBearing(bearingOverrides[normFb] ?: tracked.bearing)
                 } else {
                     0f
                 }
 
                 map[normFb] = VehicleRenderSnapshot(
                     normalizedPlate = normFb,
-                    formattedPlate = fallbackTracked.plateNumber,
-                    lat = fallbackTracked.lat,
-                    lng = fallbackTracked.lng,
+                    formattedPlate = tracked.plateNumber,
+                    lat = tracked.lat,
+                    lng = tracked.lng,
                     bearing = displayBearing,
-                    hasValidHeading = fallbackTracked.hasValidHeading,
+                    hasValidHeading = tracked.hasValidHeading,
                     freshnessState = if (isStale) GpsFreshnessState.STALE else GpsFreshnessState.FRESH,
-                    latencyCategory = fallbackTracked.latencyCategory,
-                    arrivalStatus = fallbackTracked.arrivalStatus,
-                    positionSource = fallbackTracked.positionSource,
+                    latencyCategory = tracked.latencyCategory,
+                    arrivalStatus = tracked.arrivalStatus,
+                    positionSource = tracked.positionSource,
                     isSelected = true,
                     coachIconId = coachSpec.toIconId(),
                     shortLabelIconId = shortSpec.toIconId(),
-                    fullLabelIconId = fullSpec.toIconId()
+                    fullLabelIconId = fullSpec.toIconId(),
+                    dualSlot = slot
                 )
             }
         }
@@ -243,7 +259,7 @@ object VehicleRenderDiffer {
             if (cur.positionSource != prev.positionSource) {
                 provenanceChanged.add(key)
             }
-            if (cur.isSelected != prev.isSelected) {
+            if (cur.isSelected != prev.isSelected || cur.dualSlot != prev.dualSlot) {
                 selectionChanged.add(key)
             }
             if (cur.fullLabelIconId != prev.fullLabelIconId || cur.shortLabelIconId != prev.shortLabelIconId) {
@@ -268,6 +284,16 @@ object VehicleRenderDiffer {
     private fun isValidCoord(lat: Double, lng: Double): Boolean {
         return lat.isFinite() && lng.isFinite() && !(lat == 0.0 && lng == 0.0) &&
             lat in 8.0..13.0 && lng in 104.0..109.0
+    }
+
+    private fun resolveDualSlot(
+        canonicalKey: String,
+        dualSlot1: TrackedVehicleState?,
+        dualSlot2: TrackedVehicleState?
+    ): Int {
+        if (dualSlot1 != null && normalizeKey(dualSlot1.plateNumber) == canonicalKey) return 1
+        if (dualSlot2 != null && normalizeKey(dualSlot2.plateNumber) == canonicalKey) return 2
+        return 0
     }
 
     private fun normalizeKey(raw: String): String {

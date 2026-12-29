@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -33,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
@@ -97,6 +99,15 @@ import com.hcmcbustracker.feature.map.render.VehicleRenderDiffer
 import com.hcmcbustracker.feature.map.render.VehicleRenderSnapshot
 import com.hcmcbustracker.feature.map.render.VehicleTapCandidate
 import com.hcmcbustracker.feature.map.tile.TileProvider
+import com.hcmcbustracker.core.designsystem.theme.CardShape
+import com.hcmcbustracker.core.designsystem.theme.IndigoPrimary
+import com.hcmcbustracker.core.designsystem.theme.PillShape
+import com.hcmcbustracker.core.designsystem.theme.TransitDimens
+import com.hcmcbustracker.core.designsystem.theme.borderSubtle
+import com.hcmcbustracker.core.designsystem.theme.endpointDestination
+import com.hcmcbustracker.core.routing.model.JourneyLeg
+import com.hcmcbustracker.core.routing.session.ActiveJourneySession
+import com.hcmcbustracker.feature.map.util.JourneyMapGeoJsonConverter
 import com.hcmcbustracker.feature.map.util.RoutePathGeoJsonConverter
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
@@ -127,6 +138,12 @@ fun MapScreen(
     var maplibreMapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var currentStyleInstance by remember { mutableStateOf<Style?>(null) }
     var isTileMenuOpen by remember { mutableStateOf(false) }
+    var dualPickerTargetSlot by remember { mutableStateOf<Int?>(null) }
+    val observedFleet by viewModel.observedFleet.collectAsState()
+    val allRoutesForPicker by viewModel.allRoutesForPicker.collectAsState()
+    val pickerDiscovery by viewModel.pickerDiscovery.collectAsState()
+    val activeJourney by viewModel.activeJourneySession.collectAsState()
+    var lastFittedJourneyId by remember { mutableStateOf<String?>(null) }
 
     val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     val densityDpi = context.resources.displayMetrics.densityDpi
@@ -335,6 +352,11 @@ fun MapScreen(
                                     MapLayerManager.VEHICLE_LABEL_LAYER_ID
                                 )
                                 if (symbolHits.isNotEmpty()) {
+                                    val clickedSlot = symbolHits.first().getNumberProperty("dual_slot")?.toInt() ?: 0
+                                    if (clickedSlot in 1..2) {
+                                        viewModel.focusDualSlot(clickedSlot)
+                                        return@addOnMapClickListener true
+                                    }
                                     val clickedPlate = symbolHits.first().getStringProperty("raw_plate")
                                         ?: symbolHits.first().getStringProperty("plate")
                                     if (!clickedPlate.isNullOrBlank()) {
@@ -466,20 +488,54 @@ fun MapScreen(
             val snapshots = VehicleRenderDiffer.buildSnapshots(
                 vehicles = currentState.routeVehicles,
                 selectedPlate = currentState.selectedVehiclePlate,
-                fallbackTracked = currentState.trackedVehicle
+                fallbackTracked = currentState.trackedVehicle,
+                dualSlot1 = currentState.dualTracking.slot1?.vehicle,
+                dualSlot2 = currentState.dualTracking.slot2?.vehicle
             )
             MapLayerManager.applyVehicles(
                 ops = ops,
                 featureCollection = RoutePathGeoJsonConverter.toRouteVehiclesFeatureCollection(
                     vehicles = currentState.routeVehicles,
                     selectedPlate = currentState.selectedVehiclePlate,
-                    fallbackTracked = currentState.trackedVehicle
+                    fallbackTracked = currentState.trackedVehicle,
+                    dualSlot1 = currentState.dualTracking.slot1?.vehicle,
+                    dualSlot2 = currentState.dualTracking.slot2?.vehicle
                 ),
                 snapshots = snapshots.values,
                 bitmapFactory = bitmapFactory
             )
+            MapLayerManager.applyJourneyOverlay(
+                ops = ops,
+                bundle = activeJourney?.let { JourneyMapGeoJsonConverter.toGeoJsonBundle(it) }
+            )
             lastVehicleSnapshots = snapshots
             lastRenderedStyleRef = style
+        }
+    }
+
+    // Render / Update Active A -> B Journey Overlay (Walking + Bus Polylines + Transfer Hubs)
+    LaunchedEffect(activeJourney, currentStyleInstance, maplibreMapInstance) {
+        val style = currentStyleInstance ?: return@LaunchedEffect
+        val ops = MapLibreStyleOperations(style)
+        val session = activeJourney
+        if (session == null) {
+            MapLayerManager.applyJourneyOverlay(ops, null)
+            lastFittedJourneyId = null
+            return@LaunchedEffect
+        }
+
+        val bundle = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            JourneyMapGeoJsonConverter.toGeoJsonBundle(session)
+        }
+        MapLayerManager.applyJourneyOverlay(ops, bundle)
+
+        val itinId = session.selectedItinerary.id
+        if (itinId != lastFittedJourneyId && bundle.journeyBounds != null) {
+            maplibreMapInstance?.animateCamera(
+                CameraUpdateFactory.newLatLngBounds(bundle.journeyBounds, 96, 160, 96, 360),
+                750
+            )
+            lastFittedJourneyId = itinId
         }
     }
 
@@ -533,11 +589,13 @@ fun MapScreen(
     }
 
     // Smooth shortest-arc 0/360° bearing animation ONLY for moving vehicles with valid heading
-    LaunchedEffect(state.routeVehicles, state.trackedVehicle) {
+    LaunchedEffect(state.routeVehicles, state.trackedVehicle, state.dualTracking.slot1, state.dualTracking.slot2) {
         val targetMap = VehicleRenderDiffer.buildSnapshots(
             vehicles = state.routeVehicles,
             selectedPlate = state.selectedVehiclePlate,
-            fallbackTracked = state.trackedVehicle
+            fallbackTracked = state.trackedVehicle,
+            dualSlot1 = state.dualTracking.slot1?.vehicle,
+            dualSlot2 = state.dualTracking.slot2?.vehicle
         )
         val stationaryByPlate = state.routeVehicles.associate { v ->
             val key = v.telemetry.plateNumber.trim().uppercase().replace("-", "").replace(".", "").replace(" ", "")
@@ -575,13 +633,23 @@ fun MapScreen(
     }
 
     // Incremental Vehicle Marker Rendering via VehicleRenderDiffer + MapLayerManager
-    LaunchedEffect(state.routeVehicles, state.trackedVehicle, state.selectedVehiclePlate, animatedBearings, currentStyleInstance) {
+    LaunchedEffect(
+        state.routeVehicles,
+        state.trackedVehicle,
+        state.selectedVehiclePlate,
+        state.dualTracking.slot1,
+        state.dualTracking.slot2,
+        animatedBearings,
+        currentStyleInstance
+    ) {
         val style = currentStyleInstance ?: return@LaunchedEffect
         val targetSnapshots = VehicleRenderDiffer.buildSnapshots(
             vehicles = state.routeVehicles,
             selectedPlate = state.selectedVehiclePlate,
             fallbackTracked = state.trackedVehicle,
-            bearingOverrides = animatedBearings
+            bearingOverrides = animatedBearings,
+            dualSlot1 = state.dualTracking.slot1?.vehicle,
+            dualSlot2 = state.dualTracking.slot2?.vehicle
         )
         val styleSwitched = lastRenderedStyleRef !== style
         val diff = VehicleRenderDiffer.diff(lastVehicleSnapshots, targetSnapshots)
@@ -594,7 +662,9 @@ fun MapScreen(
                 vehicles = state.routeVehicles,
                 selectedPlate = state.selectedVehiclePlate,
                 fallbackTracked = state.trackedVehicle,
-                bearingOverrides = animatedBearings
+                bearingOverrides = animatedBearings,
+                dualSlot1 = state.dualTracking.slot1?.vehicle,
+                dualSlot2 = state.dualTracking.slot2?.vehicle
             )
         }
         MapLayerManager.applyVehicles(
@@ -610,6 +680,69 @@ fun MapScreen(
     var lastHandledFocusRequestId by remember { mutableStateOf(0L) }
     var lastHandledFollowRequestId by remember { mutableStateOf(0L) }
     var lastFollowedLatLng by remember { mutableStateOf<LatLng?>(null) }
+    var lastHandledDualCamRequestId by remember { mutableStateOf(0L) }
+
+    // Dual Vehicle Camera Focus / Show-Both Coordination
+    LaunchedEffect(state.dualTracking.cameraRequestId, state.dualTracking.cameraFocusMode, maplibreMapInstance) {
+        val reqId = state.dualTracking.cameraRequestId
+        if (reqId <= 0L || reqId == lastHandledDualCamRequestId) return@LaunchedEffect
+        val map = maplibreMapInstance ?: return@LaunchedEffect
+        val dual = state.dualTracking
+
+        when (dual.cameraFocusMode) {
+            DualCameraFocusMode.FOCUS_SLOT_1 -> {
+                val v1 = dual.slot1?.vehicle ?: return@LaunchedEffect
+                if (RoutePathGeoJsonConverter.isValidCoordinate(v1.lat, v1.lng)) {
+                    map.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(LatLng(v1.lat, v1.lng), 16.0),
+                        550
+                    )
+                    lastHandledDualCamRequestId = reqId
+                }
+            }
+            DualCameraFocusMode.FOCUS_SLOT_2 -> {
+                val v2 = dual.slot2?.vehicle ?: return@LaunchedEffect
+                if (RoutePathGeoJsonConverter.isValidCoordinate(v2.lat, v2.lng)) {
+                    map.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(LatLng(v2.lat, v2.lng), 16.0),
+                        550
+                    )
+                    lastHandledDualCamRequestId = reqId
+                }
+            }
+            DualCameraFocusMode.SHOW_BOTH -> {
+                val v1 = dual.slot1?.vehicle
+                val v2 = dual.slot2?.vehicle
+                if (v1 != null && v2 != null &&
+                    RoutePathGeoJsonConverter.isValidCoordinate(v1.lat, v1.lng) &&
+                    RoutePathGeoJsonConverter.isValidCoordinate(v2.lat, v2.lng)
+                ) {
+                    val p1 = LatLng(v1.lat, v1.lng)
+                    val p2 = LatLng(v2.lat, v2.lng)
+                    if (p1.distanceTo(p2) < 50.0) {
+                        map.animateCamera(
+                            CameraUpdateFactory.newLatLngZoom(
+                                LatLng((v1.lat + v2.lat) / 2.0, (v1.lng + v2.lng) / 2.0),
+                                16.0
+                            ),
+                            550
+                        )
+                    } else {
+                        val bounds = org.maplibre.android.geometry.LatLngBounds.Builder()
+                            .include(p1)
+                            .include(p2)
+                            .build()
+                        map.animateCamera(
+                            CameraUpdateFactory.newLatLngBounds(bounds, 96, 160, 96, 360),
+                            650
+                        )
+                    }
+                    lastHandledDualCamRequestId = reqId
+                }
+            }
+            else -> Unit
+        }
+    }
 
     // 1. Reliable Auto-Center Camera when selecting / re-selecting a vehicle OR once map/vehicle becomes ready
     LaunchedEffect(state.cameraFocusRequestId, state.trackedVehicle, maplibreMapInstance) {
@@ -708,19 +841,72 @@ fun MapScreen(
                 .padding(top = 12.dp, start = 12.dp, end = 12.dp)
         )
 
-        // Zoom Too Far Hint Toast
+        // Compact Dual Vehicle Tracking Trigger Pill
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 66.dp, start = 12.dp)
+                .clickable {
+                    if (!state.dualTracking.isComparisonExpanded && state.dualTracking.hasAnySlot) {
+                        viewModel.toggleDualComparisonExpanded()
+                    } else {
+                        dualPickerTargetSlot = if (state.dualTracking.slot1 == null) 1 else 2
+                    }
+                },
+            shape = PillShape,
+            color = if (state.dualTracking.hasAnySlot) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+            },
+            border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+            shadowElevation = TransitDimens.ElevationMedium
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.CompareArrows,
+                    contentDescription = "Theo dõi 2 xe",
+                    tint = if (state.dualTracking.hasAnySlot) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (state.dualTracking.hasAnySlot) {
+                        "Theo dõi 2 xe (${state.dualTracking.trackedCount}/2)"
+                    } else {
+                        "Theo dõi 2 xe"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (state.dualTracking.hasAnySlot) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+            }
+        }
+
+        // Zoom Too Far Hint Toast (placed cleanly below "Theo dõi 2 xe" pill and hidden during active journey overlay)
         AnimatedVisibility(
-            visible = state.isZoomTooFar && state.activeRoute == null,
+            visible = state.isZoomTooFar && state.activeRoute == null && activeJourney == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 80.dp)
+                .padding(top = 112.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                tonalElevation = 4.dp
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+                shadowElevation = TransitDimens.ElevationMedium
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -894,23 +1080,23 @@ fun MapScreen(
 
         // Bottom Attribution Chip
         Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = Color.Black.copy(alpha = 0.55f),
+            shape = PillShape,
+            color = Color.Black.copy(alpha = 0.58f),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 12.dp, bottom = 12.dp)
         ) {
             Text(
                 text = state.tileProvider.attributionText,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
             )
         }
 
         // Bottom Stop Information Popup Card
         AnimatedVisibility(
-            visible = state.selectedStop != null && state.trackedVehicle == null,
+            visible = state.selectedStop != null && state.trackedVehicle == null && !state.dualTracking.hasAnySlot,
             enter = slideInVertically(initialOffsetY = { it }),
             exit = slideOutVertically(targetOffsetY = { it }),
             modifier = Modifier
@@ -942,9 +1128,10 @@ fun MapScreen(
                 "GPS điện thoại hiện chưa khả dụng"
             }
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
-                tonalElevation = 4.dp,
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.96f),
+                border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
+                shadowElevation = TransitDimens.ElevationMedium,
                 modifier = Modifier.clickable {
                     if (state.cameraWarningMessage != null) viewModel.clearCameraWarning()
                 }
@@ -969,14 +1156,136 @@ fun MapScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             state.trackedVehicle?.let { vehicle ->
+                val targetPinSlot = if (state.dualTracking.slot1 == null) 1 else 2
+                val pinLabel = when {
+                    state.dualTracking.slot1 == null -> "Theo dõi 2 xe"
+                    state.dualTracking.slot2 == null -> "Ghép làm Xe 2"
+                    else -> "Thay Xe 2"
+                }
                 VehicleTrackingSheet(
                     vehicle = vehicle,
                     cameraMode = state.cameraMode,
                     onToggleAutoFollow = viewModel::toggleVehicleAutoFollow,
                     onCenterVehicle = viewModel::enableVehicleAutoFollow,
-                    onClose = viewModel::clearTrackedVehicle
+                    onClose = viewModel::clearTrackedVehicle,
+                    dualPinLabel = pinLabel,
+                    onPinDualTracking = {
+                        viewModel.assignDualVehicleFromTracked(targetPinSlot, vehicle)
+                        viewModel.clearTrackedVehicle()
+                        if (targetPinSlot == 1 && state.dualTracking.slot2 == null) {
+                            dualPickerTargetSlot = 2
+                        }
+                    }
                 )
             }
+        }
+
+        // Bottom Dual Vehicle Comparison Sheet
+        AnimatedVisibility(
+            visible = state.dualTracking.hasAnySlot && state.trackedVehicle == null,
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it }),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            DualVehicleComparisonSheet(
+                dualState = state.dualTracking,
+                onFocusSlot = viewModel::focusDualSlot,
+                onFocusBoth = viewModel::focusBothDualVehicles,
+                onPickForSlot = { slotIdx -> dualPickerTargetSlot = slotIdx },
+                onRemoveSlot = viewModel::removeDualVehicle,
+                onSwapSlots = viewModel::swapDualSlots,
+                onToggleExpanded = viewModel::toggleDualComparisonExpanded,
+                onCloseAll = viewModel::clearAllDualVehicles
+            )
+        }
+
+        // Bottom Active Journey Visualization HUD (Feature E)
+        AnimatedVisibility(
+            visible = activeJourney != null &&
+                !state.dualTracking.hasAnySlot &&
+                state.trackedVehicle == null &&
+                state.selectedStop == null &&
+                state.nearbyStops.isEmpty(),
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it }),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            activeJourney?.let { session ->
+                JourneyMapHudCard(
+                    session = session,
+                    onFitAll = {
+                        val b = JourneyMapGeoJsonConverter.toGeoJsonBundle(session).journeyBounds
+                        if (b != null) {
+                            maplibreMapInstance?.animateCamera(
+                                CameraUpdateFactory.newLatLngBounds(b, 96, 160, 96, 360),
+                                650
+                            )
+                        }
+                    },
+                    onFocusTransfer = {
+                        val pt = JourneyMapGeoJsonConverter.findFirstTransferLatLng(session.selectedItinerary)
+                        if (pt != null) {
+                            maplibreMapInstance?.animateCamera(
+                                CameraUpdateFactory.newLatLngZoom(pt, 16.0),
+                                550
+                            )
+                        }
+                    },
+                    onSelectLeg = { newIndex ->
+                        viewModel.selectJourneyLeg(newIndex)
+                        val leg = session.selectedItinerary.legs.getOrNull(newIndex)
+                        if (leg != null) {
+                            val b = JourneyMapGeoJsonConverter.calculateLegBounds(leg)
+                            if (b != null) {
+                                maplibreMapInstance?.animateCamera(
+                                    CameraUpdateFactory.newLatLngBounds(b, 96, 160, 96, 360),
+                                    550
+                                )
+                            } else if (leg is JourneyLeg.WaitLeg) {
+                                // Center near boarding stop if coordinates exist in adjacent bus leg
+                                val adj = session.selectedItinerary.busLegs.firstOrNull { it.boardingStopId == leg.atStopId }
+                                val stopPt = adj?.intermediateStops?.firstOrNull() ?: adj?.polylinePoints?.firstOrNull()?.let { null }
+                                if (stopPt != null && RoutePathGeoJsonConverter.isValidCoordinate(stopPt.lat, stopPt.lng)) {
+                                    maplibreMapInstance?.animateCamera(
+                                        CameraUpdateFactory.newLatLngZoom(LatLng(stopPt.lat, stopPt.lng), 16.0),
+                                        550
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onClose = viewModel::clearActiveJourney
+                )
+            }
+        }
+
+        val activePickerSlot = dualPickerTargetSlot
+        if (activePickerSlot != null) {
+            val otherPlate = if (activePickerSlot == 1) {
+                state.dualTracking.slot2?.vehicle?.plateNumber
+            } else {
+                state.dualTracking.slot1?.vehicle?.plateNumber
+            }
+            DualVehiclePickerSheet(
+                targetSlot = activePickerSlot,
+                observedFleet = observedFleet,
+                allRoutes = allRoutesForPicker,
+                pickerDiscovery = pickerDiscovery,
+                otherSlotPlate = otherPlate,
+                onDiscoverRouteVehicles = viewModel::discoverRouteVehiclesForPicker,
+                onClearDiscovery = viewModel::clearPickerDiscovery,
+                onVehiclePicked = { summary ->
+                    viewModel.assignDualVehicle(activePickerSlot, summary)
+                    dualPickerTargetSlot = null
+                },
+                onDismiss = { dualPickerTargetSlot = null }
+            )
         }
 
         if (overlapCandidates.size >= 2) {
@@ -993,7 +1302,7 @@ fun MapScreen(
 
         // Bottom Nearby Stops Card
         AnimatedVisibility(
-            visible = state.nearbyStops.isNotEmpty() && state.selectedStop == null && state.trackedVehicle == null,
+            visible = state.nearbyStops.isNotEmpty() && state.selectedStop == null && state.trackedVehicle == null && !state.dualTracking.hasAnySlot,
             enter = slideInVertically(initialOffsetY = { it }),
             exit = slideOutVertically(targetOffsetY = { it }),
             modifier = Modifier
@@ -1120,11 +1429,12 @@ private fun TopControlsOverlay(
         if (activeRoute != null) {
             Card(
                 modifier = Modifier.weight(1f, fill = false),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(TransitDimens.RadiusLg),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+                elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationMedium)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1147,8 +1457,8 @@ private fun TopControlsOverlay(
                         }
                         Text(
                             text = fleetLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = if (activeVariant?.isOutbound == true) MaterialTheme.colorScheme.primary else Color(0xFFE64A19),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeVariant?.isOutbound == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.endpointDestination,
                             maxLines = 1
                         )
                     }
@@ -1179,9 +1489,10 @@ private fun TopControlsOverlay(
             Spacer(modifier = Modifier.width(8.dp))
         } else {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = PillShape,
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp
+                border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+                shadowElevation = TransitDimens.ElevationMedium
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1205,9 +1516,10 @@ private fun TopControlsOverlay(
         // Right: Tile Provider Switcher Menu
         Box {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = PillShape,
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp,
+                border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+                shadowElevation = TransitDimens.ElevationMedium,
                 modifier = Modifier.clickable(onClick = onTileMenuToggle)
             ) {
                 Row(
@@ -1267,11 +1579,12 @@ private fun StopInfoPopupCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = CardShape,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationHigh)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             // Header: Stop Name, Code & Close Button
@@ -1320,8 +1633,7 @@ private fun StopInfoPopupCard(
                             Text(
                                 text = stop.name,
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
+                                    fontWeight = FontWeight.Bold
                                 ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1383,7 +1695,7 @@ private fun StopInfoPopupCard(
             Button(
                 onClick = onViewPredictions,
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
+                shape = PillShape
             ) {
                 Icon(
                     imageVector = Icons.Default.DirectionsBus,
@@ -1446,5 +1758,129 @@ private fun fetchDeviceLocation(
         .addOnFailureListener {
             onUnavailable()
         }
+}
+
+@Composable
+private fun JourneyMapHudCard(
+    session: ActiveJourneySession,
+    onFitAll: () -> Unit,
+    onFocusTransfer: () -> Unit,
+    onSelectLeg: (Int) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val itinerary = session.selectedItinerary
+    val legIdx = session.highlightedLegIndex.coerceIn(0, (itinerary.legs.size - 1).coerceAtLeast(0))
+    val currentLeg = itinerary.legs.getOrNull(legIdx)
+    val totalMins = ((itinerary.totalDurationSeconds.coerceAtLeast(0) + 30) / 60).coerceAtLeast(1)
+    val arrClock = remember(itinerary.arrivalTimeMillis) {
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }.format(java.util.Date(itinerary.arrivalTimeMillis))
+    }
+
+    val instruction = when (currentLeg) {
+        is JourneyLeg.WalkLeg -> "Đi bộ ${currentLeg.fromName} → ${currentLeg.toName} (${(currentLeg.durationSeconds + 30) / 60} phút)"
+        is JourneyLeg.WaitLeg -> "Chờ tuyến ${currentLeg.nextRouteNo} tại ${currentLeg.atStopName}"
+        is JourneyLeg.BusLeg -> "Tuyến ${currentLeg.routeNo}: ${currentLeg.boardingStopName} → ${currentLeg.alightingStopName} (${currentLeg.stopCount} trạm)"
+        null -> "${session.origin.displayName} → ${session.destination.displayName}"
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = CardShape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationFloating)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = TransitDimens.SpacingMd, vertical = TransitDimens.SpacingSm),
+            verticalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    RouteBadge(
+                        routeNo = itinerary.busRouteNos.joinToString(" → "),
+                        backgroundColor = IndigoPrimary
+                    )
+                    Column {
+                        Text(
+                            text = "$totalMins phút • Đến $arrClock",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Bước ${legIdx + 1}/${itinerary.legs.size.coerceAtLeast(1)} • ${itinerary.overallConfidence.labelVi}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Đóng hành trình",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = instruction,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = onFitAll,
+                    label = { Text("Toàn tuyến", style = MaterialTheme.typography.labelSmall) }
+                )
+                if (itinerary.transferCount > 0) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onFocusTransfer,
+                        label = { Text("Điểm đổi tuyến", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                if (itinerary.legs.size > 1) {
+                    FilterChip(
+                        selected = false,
+                        enabled = legIdx > 0,
+                        onClick = { onSelectLeg((legIdx - 1).coerceAtLeast(0)) },
+                        label = { Text("← Trước", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = false,
+                        enabled = legIdx < itinerary.legs.lastIndex,
+                        onClick = { onSelectLeg((legIdx + 1).coerceAtMost(itinerary.legs.lastIndex)) },
+                        label = { Text("Tiếp →", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+    }
 }
 

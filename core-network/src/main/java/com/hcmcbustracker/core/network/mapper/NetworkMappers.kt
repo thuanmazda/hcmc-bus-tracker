@@ -159,7 +159,8 @@ fun TimetableDto.toDomain(): Timetable {
         headway = headway?.trim().orEmpty(),
         totalTrip = totalTrip ?: 0,
         operationTime = operationTime?.trim().orEmpty(),
-        applyDates = applyDates?.trim().orEmpty()
+        applyDates = applyDates?.trim().orEmpty(),
+        isCurrent = isCurrent ?: true
     )
 }
 

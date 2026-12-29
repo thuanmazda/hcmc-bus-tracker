@@ -1,6 +1,7 @@
 package com.hcmcbustracker.feature.search
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -58,16 +60,17 @@ import com.hcmcbustracker.core.designsystem.component.LoadingState
 import com.hcmcbustracker.core.designsystem.component.RouteBadge
 import com.hcmcbustracker.core.designsystem.component.RouteCard
 import com.hcmcbustracker.core.designsystem.component.StopCard
+import com.hcmcbustracker.core.designsystem.component.StudioScreenHeader
+import com.hcmcbustracker.core.designsystem.component.TransitFilterChip
 import com.hcmcbustracker.core.designsystem.theme.CardShape
-import com.hcmcbustracker.core.designsystem.theme.GreenPrimary
-import com.hcmcbustracker.core.designsystem.theme.OrangeAccent
-import com.hcmcbustracker.core.designsystem.theme.RedApproaching
 import com.hcmcbustracker.core.designsystem.theme.StatusDelayed
 import com.hcmcbustracker.core.designsystem.theme.StatusFresh
 import com.hcmcbustracker.core.designsystem.theme.StatusSlightDelay
 import com.hcmcbustracker.core.designsystem.theme.StatusStale
 import com.hcmcbustracker.core.designsystem.theme.TransitDimens
 import com.hcmcbustracker.core.designsystem.theme.borderSubtle
+import com.hcmcbustracker.core.designsystem.theme.neutralContainer
+import com.hcmcbustracker.core.designsystem.theme.neutralText
 import com.hcmcbustracker.core.model.ActiveVehicleSummary
 import com.hcmcbustracker.core.model.GpsLatencyCategory
 import com.hcmcbustracker.core.model.LicensePlateNormalizer
@@ -81,15 +84,30 @@ fun SearchScreen(
     onRouteSelected: (Int) -> Unit,
     onStopSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    onVehicleSelected: ((ActiveVehicleSummary) -> Unit)? = null
+    onVehicleSelected: ((ActiveVehicleSummary) -> Unit)? = null,
+    initialQuery: String = ""
 ) {
+    LaunchedEffect(initialQuery) {
+        viewModel.setInitialQuery(initialQuery)
+    }
+
     val state by viewModel.uiState.collectAsState()
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(TransitDimens.SpacingBase)
+            .background(MaterialTheme.colorScheme.background)
     ) {
+        StudioScreenHeader(
+            title = "Tìm kiếm",
+            subtitle = "Tuyến xe, trạm dừng & biển số đang quan sát"
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = TransitDimens.SpacingBase, vertical = TransitDimens.SpacingSm)
+        ) {
         // Unified Search Input Bar (Standardized BusSearchBar from Design System)
         BusSearchBar(
             query = state.query,
@@ -105,7 +123,7 @@ fun SearchScreen(
 
         Spacer(modifier = Modifier.height(TransitDimens.SpacingSm))
 
-        // Categorized Group Filter Chips
+        // Categorized Group Filter Pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -120,23 +138,10 @@ fun SearchScreen(
                     SearchTab.STOPS -> " (${state.stops.size})"
                     SearchTab.VEHICLES -> " (${state.vehicles.size})"
                 }
-                FilterChip(
+                TransitFilterChip(
+                    text = "${tab.label}$countText",
                     selected = isSelected,
-                    onClick = { viewModel.onTabSelected(tab) },
-                    label = {
-                        Text(
-                            text = "${tab.label}$countText",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    onClick = { viewModel.onTabSelected(tab) }
                 )
             }
         }
@@ -351,6 +356,7 @@ fun SearchScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -376,8 +382,7 @@ private fun SearchSectionHeader(
         Text(
             text = "$title ($count)",
             style = MaterialTheme.typography.titleSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                fontWeight = FontWeight.Bold
             ),
             color = MaterialTheme.colorScheme.onSurface
         )
@@ -418,8 +423,7 @@ fun ActiveVehicleCard(
                     Text(
                         text = vehicle.formattedPlate,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
+                            fontWeight = FontWeight.Bold
                         ),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -430,7 +434,7 @@ fun ActiveVehicleCard(
                     GpsLatencyCategory.SLIGHT_DELAY -> Triple(StatusSlightDelay.copy(alpha = 0.14f), StatusSlightDelay, "Trễ nhẹ")
                     GpsLatencyCategory.DELAYED -> Triple(StatusDelayed.copy(alpha = 0.14f), StatusDelayed, "Trễ > 2p")
                     GpsLatencyCategory.STALE -> Triple(StatusStale.copy(alpha = 0.12f), StatusStale, "Dữ liệu cũ")
-                    GpsLatencyCategory.UNKNOWN -> Triple(Color(0xFF8E8E93).copy(alpha = 0.12f), Color(0xFF8E8E93), "Không rõ")
+                    GpsLatencyCategory.UNKNOWN -> Triple(MaterialTheme.colorScheme.neutralContainer, MaterialTheme.colorScheme.neutralText, "Không rõ")
                 }
 
                 Surface(

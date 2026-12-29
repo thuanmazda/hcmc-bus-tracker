@@ -134,27 +134,39 @@ object VehicleInterpolationEngine {
             return null
         }
 
-        // 4. Apply Dead-Reckoning Latency Compensation (strict Phase 5/9 or bounded adaptive EBMS mode)
-        val historySamples = if (previousPosition != null &&
+        // 4. Apply Dead-Reckoning Latency Compensation using bounded 8-sample ring buffer
+        //    (fixes v1.2.0 defect where only 2 samples were passed and acceleration branch stayed unused)
+        val parsedCurrMillis = PositionCompensationEngine.parseGpsTimestampMillis(timestampIso) ?: currentTimeMillis
+        val currentSample = com.hcmcbustracker.core.model.VehicleGpsSample(
+            distanceMeters = distanceToStopMeters,
+            speedKmH = speedKmH,
+            timestampMillis = parsedCurrMillis,
+            responseReceivedMillis = responseReceivedAtMillis
+        )
+        val routeKeyId = previousPosition?.targetStopId ?: targetStopId
+        val bufferedHistory = com.hcmcbustracker.core.model.VehicleTrajectoryBuffer.record(
+            plateNumber = plateNumber,
+            routeId = routeKeyId,
+            varId = 0,
+            sample = currentSample,
+            nowMillis = currentTimeMillis
+        )
+        val historySamples = if (bufferedHistory.size >= 2) {
+            bufferedHistory
+        } else if (previousPosition != null &&
             previousPosition.plateNumber == plateNumber &&
             previousPosition.targetStopId == targetStopId &&
-            previousPosition.gpsTimestampMillis != null
+            previousPosition.gpsTimestampMillis != null &&
+            parsedCurrMillis > previousPosition.gpsTimestampMillis
         ) {
-            val currMillis = PositionCompensationEngine.parseGpsTimestampMillis(timestampIso) ?: currentTimeMillis
-            if (currMillis > previousPosition.gpsTimestampMillis) {
-                listOf(
-                    com.hcmcbustracker.core.model.VehicleGpsSample(
-                        distanceMeters = previousPosition.rawDistanceMeters,
-                        speedKmH = previousPosition.speedKmH,
-                        timestampMillis = previousPosition.gpsTimestampMillis
-                    ),
-                    com.hcmcbustracker.core.model.VehicleGpsSample(
-                        distanceMeters = distanceToStopMeters,
-                        speedKmH = speedKmH,
-                        timestampMillis = currMillis
-                    )
-                )
-            } else emptyList()
+            listOf(
+                com.hcmcbustracker.core.model.VehicleGpsSample(
+                    distanceMeters = previousPosition.rawDistanceMeters,
+                    speedKmH = previousPosition.speedKmH,
+                    timestampMillis = previousPosition.gpsTimestampMillis
+                ),
+                currentSample
+            )
         } else {
             emptyList()
         }

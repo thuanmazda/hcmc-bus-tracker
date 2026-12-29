@@ -1,10 +1,13 @@
 package com.hcmcbustracker.feature.map
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,68 +17,75 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.automirrored.filled.AltRoute
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.hcmcbustracker.core.designsystem.component.ArrivalCard
-import com.hcmcbustracker.core.designsystem.component.BusSearchBar
+import com.hcmcbustracker.core.designsystem.component.CurvedHeroHeader
+import com.hcmcbustracker.core.designsystem.component.GpsFreshnessStatus
+import com.hcmcbustracker.core.designsystem.component.LivePulseDot
+import com.hcmcbustracker.core.designsystem.component.MetroEtaTile
 import com.hcmcbustracker.core.designsystem.component.OfflineBanner
+import com.hcmcbustracker.core.designsystem.component.QuickActionTile
+import com.hcmcbustracker.core.designsystem.component.RouteBadge
 import com.hcmcbustracker.core.designsystem.component.RouteCard
+import com.hcmcbustracker.core.designsystem.component.SectionHeader
 import com.hcmcbustracker.core.designsystem.component.SkeletonArrivalCard
-import com.hcmcbustracker.core.designsystem.component.StopCard
 import com.hcmcbustracker.core.designsystem.component.TransitGhostButton
-import com.hcmcbustracker.core.designsystem.component.TransitSecondaryButton
-import com.hcmcbustracker.core.designsystem.theme.BlueSecondary
+import com.hcmcbustracker.core.designsystem.component.TransitModeTile
 import com.hcmcbustracker.core.designsystem.theme.CardShape
-import com.hcmcbustracker.core.designsystem.theme.GreenPrimary
-import com.hcmcbustracker.core.designsystem.theme.OrangeAccent
+import com.hcmcbustracker.core.designsystem.theme.PillShape
 import com.hcmcbustracker.core.designsystem.theme.TransitDimens
 import com.hcmcbustracker.core.designsystem.theme.borderSubtle
-import org.maplibre.android.MapLibre
-import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.maps.MapView
+import com.hcmcbustracker.core.designsystem.theme.compareSideB
+import com.hcmcbustracker.core.designsystem.theme.liveAccentOnSurface
+import com.hcmcbustracker.core.designsystem.theme.liveContainer
+import com.hcmcbustracker.core.designsystem.theme.tabularNumbers
 
 /**
- * Transit Hub - Home Screen (Tab 1).
- * Features multi-purpose search, quick license plate lookup, Live ETA at favorite stops,
- * hero interactive map preview, and popular routes.
+ * Saigon Transit 3.0 — Home Hub (v1.3.0, MultiGo-inspired outdoor-first mobility).
+ *
+ * Key upgrades:
+ * - Full-bleed curved Indigo gradient hero header with overlapping white floating route-finder capsule.
+ * - Quick commute chips inside hero (Nhà / Cơ quan / Tuyến-Biển số).
+ * - Horizontal scrollable Transit Mode Strip exposing every top-level and secondary destination.
+ * - Live Favorite Stop Arrival Carousel with bold tabular [MetroEtaTile] countdown tiles.
+ * - Zero embedded MapView inside LazyColumn (silky 60/120fps scroll).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -86,648 +96,547 @@ fun HomeScreen(
     onQuickPredictionClick: () -> Unit,
     modifier: Modifier = Modifier,
     onNavigateToRoutes: (() -> Unit)? = null,
-    onNavigateToPlateSearch: (() -> Unit)? = null
+    onNavigateToPlateSearch: (() -> Unit)? = null,
+    onNavigateToJourney: (() -> Unit)? = null,
+    onNavigateToCompare: (() -> Unit)? = null,
+    onNavigateToSaved: (() -> Unit)? = null,
+    onNavigateToSettings: (() -> Unit)? = null,
+    onNavigateToStops: (() -> Unit)? = null,
+    onNavigateToNearby: (() -> Unit)? = null,
+    hasUpdateAvailable: Boolean = false
 ) {
     val state by viewModel.uiState.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(bottom = TransitDimens.SpacingXl),
+        verticalArrangement = Arrangement.spacedBy(TransitDimens.SpacingBase)
+    ) {
+        // 1. Curved full-bleed Indigo hero header with overlapping floating search capsule
+        item(key = "hero") {
+            CurvedHeroHeader(
+                headline = "Đi đâu hôm nay?",
+                subtitle = if (state.totalRoutesCount > 0) {
+                    "${state.totalRoutesCount} tuyến xe buýt TP.HCM · Tìm theo địa chỉ hoặc trạm dừng"
+                } else {
+                    "Giao thông công cộng TP.HCM · Trực tiếp & ngoại tuyến"
+                },
+                topBarContent = {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.DirectionsBus,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column {
-                                Text(
-                                    text = "HCMC Bus Tracker",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Giao thông công cộng TP.HCM",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsBus,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(TransitDimens.IconSm)
                                 )
                             }
                         }
-
-                        // Live status badge
                         Surface(
-                            shape = RoundedCornerShape(TransitDimens.RadiusSm),
-                            color = GreenPrimary.copy(alpha = 0.12f),
-                            modifier = Modifier.padding(end = 8.dp)
+                            shape = PillShape,
+                            color = Color.White.copy(alpha = 0.14f),
+                            border = BorderStroke(TransitDimens.CardBorderWidth, Color.White.copy(alpha = 0.22f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(
+                                    horizontal = TransitDimens.SpacingSm + 2.dp,
+                                    vertical = TransitDimens.SpacingXs
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .background(GreenPrimary, CircleShape)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "Trực tuyến",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = GreenPrimary
-                                    )
+                                    text = "HCMC Bus Tracker",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
                                 )
                             }
                         }
                     }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs)) {
+                        if (onNavigateToSaved != null) {
+                            HeroActionIcon(
+                                icon = Icons.Default.Bookmark,
+                                contentDescription = "Đã lưu",
+                                onClick = onNavigateToSaved
+                            )
+                        }
+                        if (onNavigateToSettings != null) {
+                            Box {
+                                HeroActionIcon(
+                                    icon = Icons.Default.Settings,
+                                    contentDescription = "Cài đặt",
+                                    onClick = onNavigateToSettings
+                                )
+                                if (hasUpdateAvailable) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .align(Alignment.TopEnd)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.error)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+                chipsRow = null,
+                floatingCapsule = {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(TransitDimens.SearchBarHeight + 4.dp)
+                            .clickable { onNavigateToJourney?.invoke() ?: onNavigateToSearch() },
+                        shape = PillShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
+                        shadowElevation = TransitDimens.ElevationHigh
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = TransitDimens.SpacingBase),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm + 2.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(TransitDimens.IconSm + 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Nhập điểm đến, địa chỉ hoặc trạm...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        horizontal = TransitDimens.SpacingSm + 2.dp,
+                                        vertical = TransitDimens.SpacingXs + 2.dp
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "A→B",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(TransitDimens.Icon2xs)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             )
-        },
-        modifier = modifier
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = TransitDimens.SpacingBase),
-            verticalArrangement = Arrangement.spacedBy(TransitDimens.SpacingBase)
-        ) {
-            item {
+        }
+
+        item(key = "offline_banner") {
+            Box(modifier = Modifier.padding(horizontal = TransitDimens.SpacingBase)) {
                 OfflineBanner(isSyncing = state.isSyncing, isOffline = false)
             }
+        }
 
-            // 1. All-in-One Multi-purpose Search Bar
-            item {
-                BusSearchBar(
-                    query = state.query,
-                    onQueryChange = viewModel::onQueryChanged,
-                    placeholder = "Tìm số tuyến, trạm dừng, biển số xe...",
-                    onClick = onNavigateToSearch
+        // 2. Horizontal scrollable Transit Mode Strip (MultiGo signature)
+        item(key = "mode_strip") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = TransitDimens.SpacingSm),
+                horizontalArrangement = Arrangement.spacedBy(TransitDimens.Spacing2xs)
+            ) {
+                TransitModeTile(
+                    label = "Tìm A→B",
+                    icon = Icons.AutoMirrored.Filled.AltRoute,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = { onNavigateToJourney?.invoke() ?: onNavigateToSearch() }
+                )
+                TransitModeTile(
+                    label = "So sánh",
+                    icon = Icons.AutoMirrored.Filled.CompareArrows,
+                    accentColor = MaterialTheme.colorScheme.compareSideB,
+                    badgeDot = true,
+                    onClick = { onNavigateToCompare?.invoke() ?: onNavigateToMap() }
+                )
+                TransitModeTile(
+                    label = "Bản đồ",
+                    icon = Icons.Default.Map,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    onClick = onNavigateToMap
+                )
+                TransitModeTile(
+                    label = "Tuyến xe",
+                    icon = Icons.Default.DirectionsBus,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = { onNavigateToRoutes?.invoke() ?: onNavigateToSearch() }
+                )
+                TransitModeTile(
+                    label = "Trạm dừng",
+                    icon = Icons.Default.Place,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    onClick = { onNavigateToStops?.invoke() ?: onNavigateToSearch() }
+                )
+                TransitModeTile(
+                    label = "Gần bạn",
+                    icon = Icons.Default.NearMe,
+                    accentColor = MaterialTheme.colorScheme.liveAccentOnSurface,
+                    onClick = { onNavigateToNearby?.invoke() ?: onQuickPredictionClick() }
+                )
+                TransitModeTile(
+                    label = "Đã lưu",
+                    icon = Icons.Default.Bookmark,
+                    accentColor = MaterialTheme.colorScheme.error,
+                    onClick = { onNavigateToSaved?.invoke() ?: onNavigateToStops?.invoke() ?: onNavigateToSearch() }
+                )
+                TransitModeTile(
+                    label = "Cài đặt",
+                    icon = Icons.Default.Settings,
+                    accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    badgeDot = hasUpdateAvailable,
+                    onClick = { onNavigateToSettings?.invoke() ?: onNavigateToSearch() }
                 )
             }
+        }
 
-            // 2. Hero Interactive Map Preview Card (Taps directly switch to Tab 2 Live Map)
-            item {
-                MapPreviewCard(onClick = onNavigateToMap)
-            }
-
-            // 3. Bento Quick Access Row
-            item {
-                BentoQuickActionsRow(
-                    onPredictionClick = onQuickPredictionClick,
-                    onLicensePlateClick = onNavigateToPlateSearch ?: onNavigateToSearch,
-                    onTimetableClick = onNavigateToRoutes ?: onNavigateToSearch
-                )
-            }
-
-            // 4. Live ETA at Favorite Stop Widget
-            item {
-                FavoriteStopLiveEtaSection(
+        // 3. Favorite Stop Live ETA Section
+        item(key = "fav_eta") {
+            Box(modifier = Modifier.padding(horizontal = TransitDimens.SpacingBase)) {
+                FavoriteStopLiveEtaCard(
                     favoriteEta = state.favoriteEta,
                     hasFavoriteStops = state.favoriteStops.isNotEmpty(),
                     onRefresh = viewModel::refreshFavoriteEta,
                     onStopSelected = onStopSelected,
-                    onExploreStops = onNavigateToSearch
+                    onExploreStops = { onNavigateToStops?.invoke() ?: onNavigateToSearch() }
                 )
             }
+        }
 
-            // 5. Frequently Used / Popular Routes
-            if (state.popularRoutes.isNotEmpty()) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.DirectionsBus,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(TransitDimens.IconSm)
-                            )
-                            Spacer(modifier = Modifier.width(TransitDimens.SpacingSm))
-                            Text(
-                                text = "Tuyến xe buýt phổ biến",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        if (onNavigateToRoutes != null) {
+        // 5. Popular Routes Section
+        if (state.popularRoutes.isNotEmpty()) {
+            item(key = "popular_header") {
+                SectionHeader(
+                    title = "Tuyến buýt phổ biến",
+                    subtitle = "Chạm vào tuyến để xem bản đồ & lịch chạy",
+                    trailing = if (onNavigateToRoutes != null) {
+                        {
                             TransitGhostButton(
                                 text = "Xem tất cả",
                                 onClick = onNavigateToRoutes
                             )
                         }
-                    }
-                }
-
-                items(
-                    items = state.popularRoutes,
-                    key = { it.id }
-                ) { route ->
-                    RouteCard(
-                        route = route,
-                        onClick = { onRouteSelected(route.id) }
-                    )
-                }
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = TransitDimens.SpacingBase)
+                )
             }
-
-            // 5b. Favorite Routes Section
-            if (state.favoriteRoutes.isNotEmpty()) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Favorite,
-                            contentDescription = null,
-                            tint = OrangeAccent,
-                            modifier = Modifier.size(TransitDimens.IconSm)
-                        )
-                        Spacer(modifier = Modifier.width(TransitDimens.SpacingSm))
-                        Text(
-                            text = "Tuyến xe yêu thích",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                items(
-                    items = state.favoriteRoutes,
-                    key = { "fav_route_${it.id}" }
-                ) { route ->
+            items(state.popularRoutes, key = { it.id }) { route ->
+                Box(modifier = Modifier.padding(horizontal = TransitDimens.SpacingBase)) {
                     RouteCard(
                         route = route,
-                        isFavorite = true,
+                        isFavorite = state.favoriteRoutes.any { it.id == route.id },
                         onFavoriteToggle = { viewModel.toggleFavoriteRoute(route.id) },
                         onClick = { onRouteSelected(route.id) }
                     )
                 }
             }
-
-            // 6. Favorite Stops Section
-            if (state.favoriteStops.isNotEmpty()) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Favorite,
-                            contentDescription = null,
-                            tint = OrangeAccent,
-                            modifier = Modifier.size(TransitDimens.IconSm)
-                        )
-                        Spacer(modifier = Modifier.width(TransitDimens.SpacingSm))
-                        Text(
-                            text = "Trạm dừng yêu thích",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                items(
-                    items = state.favoriteStops,
-                    key = { it.id }
-                ) { stop ->
-                    StopCard(
-                        stop = stop,
-                        isFavorite = true,
-                        onFavoriteToggle = { viewModel.toggleFavoriteStop(stop.id) },
-                        onClick = { onStopSelected(stop.id) }
-                    )
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(TransitDimens.SpacingLg))
-            }
         }
     }
 }
 
-/**
- * Live ETA widget displaying real-time bus arrivals for user's favorite stop.
- */
 @Composable
-private fun FavoriteStopLiveEtaSection(
+private fun HeroActionIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .size(38.dp)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = Color.White.copy(alpha = 0.16f),
+        border = BorderStroke(TransitDimens.CardBorderWidth, Color.White.copy(alpha = 0.22f))
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(TransitDimens.IconMd - 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroGlassChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.clickable(onClick = onClick),
+        shape = PillShape,
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(TransitDimens.CardBorderWidth, Color.White.copy(alpha = 0.22f))
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = TransitDimens.SpacingMd,
+                vertical = TransitDimens.SpacingXs + 2.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(TransitDimens.IconXs)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoriteStopLiveEtaCard(
     favoriteEta: FavoriteStopLiveEta?,
     hasFavoriteStops: Boolean,
     onRefresh: () -> Unit,
     onStopSelected: (Int) -> Unit,
     onExploreStops: () -> Unit
 ) {
-    if (!hasFavoriteStops) {
-        // Empty favorite stops prompt card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = CardShape,
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationLow)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(TransitDimens.SpacingBase)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(TransitDimens.RadiusMd),
-                        color = BlueSecondary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.AccessTime,
-                                contentDescription = null,
-                                tint = BlueSecondary,
-                                modifier = Modifier.size(TransitDimens.IconMd)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(TransitDimens.SpacingMd))
-                    Column {
-                        Text(
-                            text = "Dự báo ETA tại trạm đón",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Xem xe sắp đến ngay trên trang chủ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(TransitDimens.SpacingMd))
-
-                Text(
-                    text = "Lưu trạm bạn thường đón xe hàng ngày để theo dõi thời gian thực xe buýt đang đến trạm tại đây.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(TransitDimens.SpacingMd))
-
-                TransitSecondaryButton(
-                    text = "Khám phá & lưu trạm dừng",
-                    icon = Icons.Default.Place,
-                    onClick = onExploreStops,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-        return
-    }
-
-    if (favoriteEta == null) return
-
-    val stop = favoriteEta.stop
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        // Section Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.AccessTime,
-                    contentDescription = null,
-                    tint = BlueSecondary,
-                    modifier = Modifier.size(TransitDimens.IconSm)
-                )
-                Spacer(modifier = Modifier.width(TransitDimens.SpacingSm))
-                Column {
-                    Text(
-                        text = "Dự báo ETA tại trạm đón",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${stop.name} (${stop.code.ifBlank { "Trạm" }})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onRefresh,
-                modifier = Modifier.size(TransitDimens.MinTouchTargetSize)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Làm mới ETA",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(TransitDimens.IconMd)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(TransitDimens.SpacingSm))
-
-        if (favoriteEta.isLoading) {
-            SkeletonArrivalCard()
-        } else {
-            val vehiclesWithRoutes = favoriteEta.predictions.flatMap { pred ->
-                pred.vehicles.map { vehicle ->
-                    Pair(pred, vehicle)
-                }
-            }.sortedBy { it.second.etaSeconds }
-
-            if (vehiclesWithRoutes.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm)) {
-                    vehiclesWithRoutes.take(3).forEach { (pred, vehicle) ->
-                        ArrivalCard(
-                            routeNo = pred.routeNo,
-                            destination = pred.routeName,
-                            vehicle = vehicle,
-                            onClick = { onStopSelected(stop.id) }
-                        )
-                    }
-                }
-            } else {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = CardShape,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(TransitDimens.SpacingBase),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "Trạm ${stop.name} hiện chưa có xe đang đến trong 15-30 phút tới.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(TransitDimens.SpacingSm))
-                        TransitGhostButton(
-                            text = "Xem chi tiết trạm dừng",
-                            onClick = { onStopSelected(stop.id) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Modern Bento Quick Actions Grid for HomeScreen.
- */
-@Composable
-private fun BentoQuickActionsRow(
-    onPredictionClick: () -> Unit,
-    onLicensePlateClick: () -> Unit,
-    onTimetableClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Card 1: License Plate Lookup
-        BentoActionCard(
-            title = "Tra biển số",
-            subtitle = "Định vị xe",
-            icon = Icons.Default.Search,
-            iconTint = OrangeAccent,
-            containerColor = OrangeAccent.copy(alpha = 0.08f),
-            onClick = onLicensePlateClick,
-            modifier = Modifier.weight(1f)
-        )
-
-        // Card 2: Routes & Timetable
-        BentoActionCard(
-            title = "Lịch trình",
-            subtitle = "Giờ xuất bến",
-            icon = Icons.Default.CalendarToday,
-            iconTint = GreenPrimary,
-            containerColor = GreenPrimary.copy(alpha = 0.08f),
-            onClick = onTimetableClick,
-            modifier = Modifier.weight(1f)
-        )
-
-        // Card 3: ETA Prediction
-        BentoActionCard(
-            title = "Dự báo ETA",
-            subtitle = "Xe sắp đến",
-            icon = Icons.Default.AccessTime,
-            iconTint = BlueSecondary,
-            containerColor = BlueSecondary.copy(alpha = 0.08f),
-            onClick = onPredictionClick,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun BentoActionCard(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    iconTint: Color,
-    containerColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
     Card(
-        modifier = modifier
-            .height(96.dp)
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         shape = CardShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle),
         elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationLow)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(TransitDimens.SpacingMd),
-            verticalArrangement = Arrangement.SpaceBetween
+                .fillMaxWidth()
+                .padding(TransitDimens.SpacingBase),
+            verticalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm + 2.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(TransitDimens.RadiusMd),
-                color = containerColor,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(TransitDimens.IconSm)
-                    )
-                }
-            }
-
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-/**
- * Enhanced Hero Map Preview Card with Apple rounded corners and clear tap action.
- */
-@Composable
-fun MapPreviewCard(
-    onClick: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-
-    remember { MapLibre.getInstance(context) }
-
-    val mapView = remember {
-        MapView(context).apply {
-            getMapAsync { maplibreMap ->
-                maplibreMap.setStyle("asset://osm_stis_style.json") {
-                    maplibreMap.cameraPosition = CameraPosition.Builder()
-                        .target(LatLng(10.77079, 106.700152)) // District 1, HCMC
-                        .zoom(14.0)
-                        .build()
-
-                    maplibreMap.uiSettings.isScrollGesturesEnabled = false
-                    maplibreMap.uiSettings.isZoomGesturesEnabled = false
-                    maplibreMap.uiSettings.isTiltGesturesEnabled = false
-                    maplibreMap.uiSettings.isRotateGesturesEnabled = false
-                }
-            }
-        }
-    }
-
-    DisposableEffect(mapView) {
-        mapView.onStart()
-        mapView.onResume()
-        onDispose {
-            mapView.onPause()
-            mapView.onStop()
-            mapView.onDestroy()
-        }
-    }
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(210.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(TransitDimens.RadiusXl),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = TransitDimens.ElevationMedium)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AndroidView(
-                factory = { mapView },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Transparent overlay to capture clicks
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(onClick = onClick)
-            )
-
-            // Preview Badge Header (Translucent Apple HIG Glass style)
-            Surface(
-                shape = RoundedCornerShape(TransitDimens.RadiusMd),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(TransitDimens.SpacingMd)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = TransitDimens.SpacingSm + 2.dp, vertical = TransitDimens.SpacingXs + 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Map,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(TransitDimens.IconSm)
-                    )
-                    Spacer(modifier = Modifier.width(TransitDimens.SpacingXs))
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Favorite,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(TransitDimens.IconSm)
+                            )
+                        }
+                    }
                     Text(
-                        text = "Bản đồ xe buýt (Chạm để mở toàn màn hình)",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "Trạm yêu thích",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
+                    if (favoriteEta != null && favoriteEta.predictions.isNotEmpty()) {
+                        Surface(
+                            shape = PillShape,
+                            color = MaterialTheme.colorScheme.liveContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = TransitDimens.SpacingSm,
+                                    vertical = TransitDimens.Spacing2xs + 1.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LivePulseDot(size = 6.dp, isLive = true)
+                                Spacer(modifier = Modifier.width(TransitDimens.SpacingXs))
+                                Text(
+                                    text = "LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.liveAccentOnSurface
+                                )
+                            }
+                        }
+                    }
+                }
+                if (hasFavoriteStops) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(TransitDimens.Spacing2xl)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Làm mới dự báo trạm yêu thích",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(TransitDimens.IconSm + 2.dp)
+                        )
+                    }
                 }
             }
 
-            // OpenStreetMap Attribution
-            Surface(
-                shape = RoundedCornerShape(TransitDimens.RadiusXs),
-                color = Color.Black.copy(alpha = 0.6f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(TransitDimens.SpacingSm)
-            ) {
-                Text(
-                    text = "© OpenStreetMap contributors",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+            when {
+                !hasFavoriteStops -> {
+                    Text(
+                        text = "Đánh dấu trái tim một trạm dừng để xem bảng đếm ngược giờ xe đến ngay tại Trang chủ.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TransitGhostButton(
+                        text = "Khám phá trạm dừng",
+                        onClick = onExploreStops
+                    )
+                }
+                favoriteEta == null || favoriteEta.isLoading -> {
+                    SkeletonArrivalCard()
+                }
+                favoriteEta.predictions.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onStopSelected(favoriteEta.stop.id) }
+                    ) {
+                        Text(
+                            text = favoriteEta.stop.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(TransitDimens.Spacing2xs))
+                        Text(
+                            text = "Hiện chưa có xe phát tín hiệu GPS trực tiếp gần trạm này. Nhấn để xem chi tiết.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = favoriteEta.stop.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { onStopSelected(favoriteEta.stop.id) }
+                    )
+                    val flatNext = favoriteEta.predictions.mapNotNull { prediction ->
+                        prediction.vehicles.minByOrNull { it.etaSeconds }?.let { prediction to it }
+                    }.sortedBy { it.second.etaSeconds }
+
+                    if (flatNext.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm)) {
+                            items(flatNext.take(4)) { (prediction, bus) ->
+                                val freshness = GpsFreshnessStatus.fromTimestamp(bus.gpsTimestampMillis)
+                                Surface(
+                                    modifier = Modifier
+                                        .width(210.dp)
+                                        .clickable { onStopSelected(favoriteEta.stop.id) },
+                                    shape = CardShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(TransitDimens.CardBorderWidth, MaterialTheme.colorScheme.borderSubtle)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(TransitDimens.SpacingMd),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs)
+                                        ) {
+                                            RouteBadge(routeNo = prediction.routeNo)
+                                            Text(
+                                                text = prediction.routeName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${bus.plateNumber.ifBlank { "Xe buýt" }} · ${bus.formattedDistance}",
+                                                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        MetroEtaTile(
+                                            etaMinutes = bus.etaMinutes,
+                                            isApproaching = bus.isApproaching,
+                                            isLiveFresh = freshness == GpsFreshnessStatus.FRESH,
+                                            isStale = freshness == GpsFreshnessStatus.STALE || freshness == GpsFreshnessStatus.DELAYED
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        flatNext.take(1).forEach { (prediction, nextBus) ->
+                            ArrivalCard(
+                                routeNo = prediction.routeNo,
+                                destination = prediction.routeName,
+                                vehicle = nextBus,
+                                onClick = { onStopSelected(favoriteEta.stop.id) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

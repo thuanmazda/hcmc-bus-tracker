@@ -39,6 +39,8 @@ dependencies {
     implementation(project(":core-model"))
     implementation(project(":core-database"))
     implementation(project(":core-designsystem"))
+    implementation(project(":core-routing"))
+    implementation(project(":core-location"))
 
     implementation(libs.maplibre.android)
     implementation(libs.play.services.location)

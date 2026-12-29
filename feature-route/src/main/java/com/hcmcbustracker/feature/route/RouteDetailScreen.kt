@@ -60,12 +60,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hcmcbustracker.core.designsystem.component.EmptyState
 import com.hcmcbustracker.core.designsystem.component.ErrorState
+import com.hcmcbustracker.core.designsystem.component.FloatingCircleIconButton
 import com.hcmcbustracker.core.designsystem.component.LoadingState
 import com.hcmcbustracker.core.designsystem.component.RouteBadge
 import com.hcmcbustracker.core.designsystem.component.RouteOperatingHoursChart
+import com.hcmcbustracker.core.designsystem.component.StudioScreenHeader
+import com.hcmcbustracker.core.designsystem.component.StudioSegmentedTabs
 import com.hcmcbustracker.core.designsystem.theme.CardShape
 import com.hcmcbustracker.core.designsystem.theme.TransitDimens
 import com.hcmcbustracker.core.designsystem.theme.borderSubtle
+import com.hcmcbustracker.core.designsystem.theme.endpointDestination
+import com.hcmcbustracker.core.designsystem.theme.endpointOrigin
 import com.hcmcbustracker.core.model.BusStop
 import com.hcmcbustracker.core.model.Trip
 
@@ -93,44 +98,30 @@ fun RouteDetailScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        state.route?.let {
-                            RouteBadge(routeNo = it.routeNo)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = it.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 16.sp
-                            )
-                        } ?: Text("Chi tiết tuyến")
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = viewModel::toggleFavorite) {
-                        Icon(
-                            imageVector = if (state.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = if (state.isFavorite) "Bỏ lưu tuyến" else "Lưu tuyến yêu thích",
-                            tint = if (state.isFavorite) Color.Red else MaterialTheme.colorScheme.onSurface
+            StudioScreenHeader(
+                title = state.route?.let { "Tuyến ${it.routeNo}" } ?: "Chi tiết tuyến",
+                subtitle = state.route?.name,
+                onBackClick = onBackClick,
+                trailing = {
+                    FloatingCircleIconButton(
+                        icon = if (state.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (state.isFavorite) "Bỏ lưu tuyến" else "Lưu tuyến yêu thích",
+                        onClick = viewModel::toggleFavorite,
+                        tint = if (state.isFavorite) Color.Red else MaterialTheme.colorScheme.onSurface,
+                        size = 40.dp
+                    )
+                    if (state.route != null) {
+                        FloatingCircleIconButton(
+                            icon = Icons.Default.Map,
+                            contentDescription = "Xem lộ trình và xe trên bản đồ",
+                            onClick = openMapAction,
+                            tint = MaterialTheme.colorScheme.primary,
+                            size = 40.dp
                         )
                     }
-                    state.route?.let {
-                        IconButton(onClick = openMapAction) {
-                            Icon(Icons.Default.Map, contentDescription = "Xem lộ trình và xe trên bản đồ")
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+                }
             )
         },
         modifier = modifier
@@ -140,37 +131,23 @@ fun RouteDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Direction Selection (Lượt đi / Lượt về)
+            // Direction Selection (Lượt đi / Lượt về) — sleek pill segmented tabs
             if (state.variants.isNotEmpty()) {
                 val selectedIndex = state.variants.indexOfFirst { it.id == state.selectedVariant?.id }.coerceAtLeast(0)
-                TabRow(
-                    selectedTabIndex = selectedIndex,
-                    modifier = Modifier.fillMaxWidth(),
-                    indicator = { tabPositions ->
-                        if (selectedIndex < tabPositions.size) {
-                            TabRowDefaults.SecondaryIndicator(
-                                modifier = Modifier.tabIndicatorOffset(tabPositions[selectedIndex]),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                ) {
-                    state.variants.forEachIndexed { index, variant ->
-                        val isSelected = index == selectedIndex
-                        Tab(
-                            selected = isSelected,
-                            onClick = { viewModel.selectVariant(variant.id) },
-                            text = {
-                                Text(
-                                    text = variant.shortName.ifBlank { variant.name },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp
-                                )
-                            }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(
+                            horizontal = TransitDimens.SpacingBase,
+                            vertical = TransitDimens.SpacingSm
                         )
-                    }
+                ) {
+                    StudioSegmentedTabs(
+                        tabs = state.variants.map { it.shortName.ifBlank { it.name } },
+                        selectedIndex = selectedIndex,
+                        onTabSelected = { idx -> viewModel.selectVariant(state.variants[idx].id) }
+                    )
                 }
             }
 
@@ -199,7 +176,7 @@ fun RouteDetailScreen(
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            val stopCountLabel = if (state.stops.isNotEmpty()) "${state.stops.size} trạm dừng • Chạm để mở bản đồ Tab 2" else "Đang chuẩn bị lộ trình..."
+                            val stopCountLabel = if (state.stops.isNotEmpty()) "${state.stops.size} trạm dừng • Chạm để mở bản đồ trực tiếp" else "Đang chuẩn bị lộ trình..."
                             Text(
                                 text = stopCountLabel,
                                 style = MaterialTheme.typography.labelSmall,
@@ -324,7 +301,7 @@ private fun RouteVariantTerminalBar(variant: com.hcmcbustracker.core.model.Route
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2E7D32))
+                        .background(MaterialTheme.colorScheme.endpointOrigin)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
@@ -339,7 +316,7 @@ private fun RouteVariantTerminalBar(variant: com.hcmcbustracker.core.model.Route
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFC62828))
+                        .background(MaterialTheme.colorScheme.endpointDestination)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
@@ -424,7 +401,7 @@ private fun RouteTimetableContent(
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = if (state.trips.isNotEmpty()) "Bảng giờ xuất bến từng chuyến (${state.trips.size} chuyến)" else "Lịch trình xuất bến",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
@@ -558,8 +535,7 @@ private fun TripDepartureChip(
             Text(
                 text = formattedTime,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
@@ -593,8 +569,8 @@ fun RouteStopRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val circleColor = when {
-            isFirst -> Color(0xFF2E7D32) // Green for start
-            isLast -> Color(0xFFC62828)  // Red for end
+            isFirst -> MaterialTheme.colorScheme.endpointOrigin
+            isLast -> MaterialTheme.colorScheme.endpointDestination
             else -> MaterialTheme.colorScheme.primary
         }
 
@@ -614,7 +590,7 @@ fun RouteStopRow(
             Text(
                 text = order.toString(),
                 color = Color.White,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -639,8 +615,7 @@ fun RouteStopRow(
                 }
                 Text(
                     text = stop.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 15.sp,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
             }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Card
@@ -33,14 +32,17 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.hcmcbustracker.core.designsystem.theme.CardShape
 import com.hcmcbustracker.core.designsystem.theme.HcmcBusTrackerTheme
+import com.hcmcbustracker.core.designsystem.theme.PillShape
 import com.hcmcbustracker.core.designsystem.theme.TransitDimens
 import com.hcmcbustracker.core.designsystem.theme.borderSubtle
+import com.hcmcbustracker.core.designsystem.theme.tabularNumbers
 import com.hcmcbustracker.core.model.ArrivalVehicle
 import kotlin.math.roundToInt
 
 /**
- * Realtime vehicle arrival prediction card.
- * Modernized with Apple HIG subtle hairline borders, crisp typography, and GPS freshness dot.
+ * Realtime vehicle arrival departure-board card — Saigon Transit 3.0.
+ * Features a bold right-aligned [MetroEtaTile], tabular license/distance/speed pills,
+ * and an optional [trailingAction] slot (e.g., inline bell alarm pill).
  */
 @Composable
 fun ArrivalCard(
@@ -48,9 +50,12 @@ fun ArrivalCard(
     destination: String,
     vehicle: ArrivalVehicle,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     val freshnessStatus = GpsFreshnessStatus.fromTimestamp(vehicle.gpsTimestampMillis)
+    val isLiveFresh = freshnessStatus == GpsFreshnessStatus.FRESH
+    val isStale = freshnessStatus == GpsFreshnessStatus.STALE || freshnessStatus == GpsFreshnessStatus.DELAYED
 
     Card(
         modifier = modifier
@@ -72,7 +77,7 @@ fun ArrivalCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(TransitDimens.SpacingBase),
+                .padding(horizontal = TransitDimens.SpacingBase, vertical = TransitDimens.SpacingMd + 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Left: RouteBadge
@@ -85,8 +90,8 @@ fun ArrivalCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = destination,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -99,13 +104,15 @@ fun ArrivalCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingSm)
                 ) {
-                    // License Plate Chip with GPS freshness indicator dot
                     Surface(
-                        shape = RoundedCornerShape(TransitDimens.RadiusXs),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                        shape = PillShape,
+                        color = MaterialTheme.colorScheme.surfaceContainer
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = TransitDimens.SpacingSm, vertical = TransitDimens.Spacing2xs),
+                            modifier = Modifier.padding(
+                                horizontal = TransitDimens.SpacingSm,
+                                vertical = TransitDimens.Spacing2xs + 1.dp
+                            ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -117,7 +124,7 @@ fun ArrivalCard(
                             Spacer(modifier = Modifier.width(TransitDimens.SpacingXs))
                             Text(
                                 text = vehicle.plateNumber.ifBlank { "Xe buýt" },
-                                style = MaterialTheme.typography.labelSmall.copy(
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers().copy(
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -127,10 +134,9 @@ fun ArrivalCard(
                         }
                     }
 
-                    // Distance
                     Text(
-                        text = "Cách ${vehicle.formattedDistance}",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = vehicle.formattedDistance,
+                        style = MaterialTheme.typography.labelSmall.tabularNumbers(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false,
@@ -138,7 +144,6 @@ fun ArrivalCard(
                         modifier = Modifier.weight(1f, fill = false)
                     )
 
-                    // Speed
                     if (vehicle.speedKmH > 0) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -150,7 +155,7 @@ fun ArrivalCard(
                             Spacer(modifier = Modifier.width(TransitDimens.Spacing2xs))
                             Text(
                                 text = "${vehicle.speedKmH.roundToInt()} km/h",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false,
@@ -159,14 +164,21 @@ fun ArrivalCard(
                         }
                     }
                 }
+
+                if (trailingAction != null) {
+                    Spacer(modifier = Modifier.height(TransitDimens.SpacingSm))
+                    trailingAction()
+                }
             }
 
             Spacer(modifier = Modifier.width(TransitDimens.SpacingSm))
 
-            // Right: ETA Chip
-            ArrivalTimeChip(
+            // Right: Bold Metro Departure Countdown Tile
+            MetroEtaTile(
                 etaMinutes = vehicle.etaMinutes,
-                isApproaching = vehicle.isApproaching
+                isApproaching = vehicle.isApproaching,
+                isLiveFresh = isLiveFresh,
+                isStale = isStale
             )
         }
     }

@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -25,9 +27,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.GpsNotFixed
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Card
@@ -50,21 +54,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import com.hcmcbustracker.core.model.ActiveArrivalWatchCoordinator
+import com.hcmcbustracker.core.model.ArrivalWatchState
+import com.hcmcbustracker.core.model.WatchTargetMode
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hcmcbustracker.core.designsystem.component.ArrivalTimeChip
 import com.hcmcbustracker.core.designsystem.component.BottomSheetDragHandle
+import com.hcmcbustracker.core.designsystem.component.EtaHighlightBox
 import com.hcmcbustracker.core.designsystem.component.RouteBadge
 import com.hcmcbustracker.core.designsystem.theme.BottomSheetShape
 import com.hcmcbustracker.core.designsystem.theme.CardShape
 import com.hcmcbustracker.core.designsystem.theme.OrangeAccent
+import com.hcmcbustracker.core.designsystem.theme.PillShape
 import com.hcmcbustracker.core.designsystem.theme.StatusDelayed
 import com.hcmcbustracker.core.designsystem.theme.StatusFresh
 import com.hcmcbustracker.core.designsystem.theme.StatusSlightDelay
 import com.hcmcbustracker.core.designsystem.theme.StatusStale
 import com.hcmcbustracker.core.designsystem.theme.TransitDimens
 import com.hcmcbustracker.core.designsystem.theme.borderSubtle
+import com.hcmcbustracker.core.designsystem.theme.neutralContainer
+import com.hcmcbustracker.core.designsystem.theme.neutralText
+import com.hcmcbustracker.core.designsystem.theme.tabularNumbers
 import com.hcmcbustracker.core.model.GpsLatencyCategory
 import com.hcmcbustracker.core.model.PositionSource
 import com.hcmcbustracker.core.model.VehicleArrivalStatus
@@ -96,7 +109,9 @@ fun VehicleTrackingSheet(
     onToggleAutoFollow: () -> Unit,
     onCenterVehicle: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPinDualTracking: (() -> Unit)? = null,
+    dualPinLabel: String = "Theo dõi 2 xe"
 ) {
     var isExpanded by rememberSaveable(vehicle.plateNumber) { mutableStateOf(false) }
 
@@ -176,35 +191,64 @@ fun VehicleTrackingSheet(
                         )
                     }
 
-                    // 2. License Plate
+                    // 2. License Plate & compact speedometer pill (MultiGo tracking sheet style)
                     Column {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs)
                         ) {
                             Text(
-                                text = "Xe ${vehicle.plateNumber}",
-                                style = MaterialTheme.typography.titleMedium.copy(
+                                text = vehicle.plateNumber,
+                                style = MaterialTheme.typography.titleMedium.tabularNumbers().copy(
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1
                             )
 
+                            Surface(
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.neutralContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Speed,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(TransitDimens.Icon2xs)
+                                    )
+                                    Text(
+                                        text = if (vehicle.speedKmH >= 0.0) "${vehicle.speedKmH.toInt()} km/h" else "--",
+                                        style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs)
+                        ) {
                             // 3. Truthful GPS Freshness Tier
                             VehicleGpsFreshnessBadge(
                                 category = vehicle.latencyCategory,
                                 isTimestampUnchanged = vehicle.isGpsTimestampUnchanged
                             )
-                        }
-
-                        if (vehicle.variantShortName.isNotBlank() && !isExpanded) {
-                            Text(
-                                text = "Chiều: ${vehicle.variantShortName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
+                            if (vehicle.variantShortName.isNotBlank() && !isExpanded) {
+                                Text(
+                                    text = vehicle.variantShortName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -234,70 +278,46 @@ fun VehicleTrackingSheet(
             Spacer(modifier = Modifier.height(TransitDimens.SpacingSm))
 
             // ==========================================
-            // PRIORITY 4, 5, 6: Key Metrics Row
-            // 4. Distance  5. Speed  6. Estimated Arrival Time (ETA)
+            // PRIORITY 4, 6: Highlighted ETA & Remaining Distance Box
+            // Green container reserved strictly for FRESH live telemetry
             // ==========================================
             val displayDistance = when {
                 isUnknown -> "--"
                 isPassed -> formatMetricDistance(vehicle.distanceToNextStopMeters ?: vehicle.effectiveDistanceMeters)
                 else -> formatMetricDistance(vehicle.effectiveDistanceMeters)
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Distance & Speed compact summary
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingMd),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    // 4. Distance
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Place,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(TransitDimens.IconXs)
-                        )
-                        Spacer(modifier = Modifier.width(TransitDimens.Spacing2xs))
-                        Text(
-                            text = if (isPassed && vehicle.nextStopName != null) "Tới trạm: $displayDistance" else "Cách: $displayDistance",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                    }
-
-                    // 5. Speed
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(TransitDimens.IconXs)
-                        )
-                        Spacer(modifier = Modifier.width(TransitDimens.Spacing2xs))
-                        Text(
-                            text = if (vehicle.speedKmH >= 0.0) "${vehicle.speedKmH.toInt()} km/h" else "--",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                // 6. Reliable ETA Chip (if valid)
-                if (vehicle.etaSeconds != null && vehicle.etaSeconds >= 0) {
-                    val etaMins = (vehicle.etaSeconds + 59) / 60
-                    ArrivalTimeChip(
-                        etaMinutes = etaMins,
-                        isApproaching = vehicle.arrivalStatus == VehicleArrivalStatus.APPROACHING_STOP || etaMins <= 1
-                    )
-                }
+            val etaDisplay = when {
+                isUnknown || vehicle.etaSeconds == null || vehicle.etaSeconds < 0 -> "--"
+                vehicle.etaSeconds < 60 -> "< 1 phút"
+                else -> "${(vehicle.etaSeconds + 30) / 60} phút"
             }
+            val isLiveTelemetry = vehicle.latencyCategory == GpsLatencyCategory.FRESH
+            val isUrgentArrival = vehicle.arrivalStatus == VehicleArrivalStatus.APPROACHING_STOP ||
+                vehicle.arrivalStatus == VehicleArrivalStatus.ARRIVING_AT_STOP ||
+                (vehicle.etaSeconds != null && vehicle.etaSeconds in 0..60)
+            val targetStopLabel = if (isPassed && !vehicle.nextStopName.isNullOrBlank()) {
+                "Tới trạm kế: ${vehicle.nextStopName}"
+            } else {
+                "Tới trạm ${vehicle.stopName.ifBlank { "#${vehicle.stopId}" }}"
+            }
+
+            EtaHighlightBox(
+                etaValueText = etaDisplay,
+                remainingDistanceText = if (displayDistance == "--") "--" else "Còn $displayDistance",
+                targetStopText = targetStopLabel,
+                isLive = isLiveTelemetry && !isUnknown,
+                isUrgent = isUrgentArrival && isLiveTelemetry
+            )
+
+            // Separate next-stop context line below the highlight box
+            val footerNextStop = vehicle.nextStopName ?: vehicle.stopName.ifBlank { "Trạm #${vehicle.stopId}" }
+            Spacer(modifier = Modifier.height(TransitDimens.SpacingXs))
+            Text(
+                text = "Trạm kế tiếp: $footerNextStop",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
 
             // ==========================================
             // AUTO-FOLLOW BUTTON (Always easily accessible)
@@ -311,33 +331,104 @@ fun VehicleTrackingSheet(
             ) {
                 // Operational Arrival Status Tag
                 VehicleArrivalStatusTag(status = vehicle.arrivalStatus)
+                Spacer(modifier = Modifier.width(TransitDimens.SpacingSm))
 
-                // Auto-Follow / Re-Center Camera Toggle
-                FilterChip(
-                    selected = isFollowing,
-                    onClick = {
-                        if (isFollowing) onToggleAutoFollow() else onCenterVehicle()
-                    },
-                    label = {
-                        Text(
-                            text = if (isFollowing) "Đang bám theo xe" else "Bám theo xe",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(TransitDimens.SpacingXs, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val context = LocalContext.current
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            if (vehicle.plateNumber.isNotBlank() && vehicle.stopId > 0) {
+                                ActiveArrivalWatchCoordinator.replaceOldestOrAddWatch(
+                                    ArrivalWatchState(
+                                        watchId = "map_${vehicle.stopId}_${vehicle.routeId}_${vehicle.plateNumber}",
+                                        mode = WatchTargetMode.SINGLE_VEHICLE,
+                                        stopId = vehicle.stopId,
+                                        stopName = vehicle.stopName.ifBlank { "Trạm #${vehicle.stopId}" },
+                                        routeId = vehicle.routeId,
+                                        routeNo = vehicle.routeNo,
+                                        varId = vehicle.varId,
+                                        targetPlate = vehicle.plateNumber
+                                    )
+                                )
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Đã bật thông báo xe ${vehicle.plateNumber}",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "Báo xe",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(TransitDimens.IconSm)
+                            )
+                        },
+                        shape = RoundedCornerShape(TransitDimens.RadiusPill)
+                    )
+
+                    if (onPinDualTracking != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onPinDualTracking,
+                            label = {
+                                Text(
+                                    text = dualPinLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(TransitDimens.IconSm)
+                                )
+                            },
+                            shape = RoundedCornerShape(TransitDimens.RadiusPill)
                         )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (isFollowing) Icons.Default.GpsFixed else Icons.Default.GpsNotFixed,
-                            contentDescription = null,
-                            tint = if (isFollowing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(TransitDimens.IconSm)
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    ),
-                    shape = RoundedCornerShape(TransitDimens.RadiusPill)
-                )
+                    }
+
+                    // Auto-Follow / Re-Center Camera Toggle
+                    FilterChip(
+                        selected = isFollowing,
+                        onClick = {
+                            if (isFollowing) onToggleAutoFollow() else onCenterVehicle()
+                        },
+                        label = {
+                            Text(
+                                text = if (isFollowing) "Đang bám theo xe" else "Bám theo xe",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isFollowing) Icons.Default.GpsFixed else Icons.Default.GpsNotFixed,
+                                contentDescription = null,
+                                tint = if (isFollowing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(TransitDimens.IconSm)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        ),
+                        shape = RoundedCornerShape(TransitDimens.RadiusPill)
+                    )
+                }
             }
 
             // ==========================================
@@ -484,7 +575,7 @@ fun VehicleGpsFreshnessBadge(
         GpsLatencyCategory.SLIGHT_DELAY -> Pair(StatusSlightDelay, "Trễ nhẹ")
         GpsLatencyCategory.DELAYED -> Pair(StatusDelayed, "Trễ > 2p")
         GpsLatencyCategory.STALE -> Pair(StatusStale, "Dữ liệu cũ")
-        GpsLatencyCategory.UNKNOWN -> Pair(Color(0xFF8E8E93), "Không xác định")
+        GpsLatencyCategory.UNKNOWN -> Pair(MaterialTheme.colorScheme.neutralText, "Không xác định")
     }
 
     Surface(
@@ -522,11 +613,11 @@ fun VehicleArrivalStatusTag(
 ) {
     val (bgColor, textColor, label) = when (status) {
         VehicleArrivalStatus.MOVING -> Triple(StatusFresh.copy(alpha = 0.12f), StatusFresh, status.labelVi)
-        VehicleArrivalStatus.APPROACHING_STOP -> Triple(Color(0xFF007AFF).copy(alpha = 0.12f), Color(0xFF007AFF), status.labelVi)
+        VehicleArrivalStatus.APPROACHING_STOP -> Triple(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), MaterialTheme.colorScheme.primary, status.labelVi)
         VehicleArrivalStatus.ARRIVING_AT_STOP -> Triple(StatusDelayed.copy(alpha = 0.14f), StatusDelayed, status.labelVi)
-        VehicleArrivalStatus.AT_STOP -> Triple(Color(0xFF5856D6).copy(alpha = 0.12f), Color(0xFF5856D6), status.labelVi)
+        VehicleArrivalStatus.AT_STOP -> Triple(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f), MaterialTheme.colorScheme.secondary, status.labelVi)
         VehicleArrivalStatus.PASSED_STOP -> Triple(OrangeAccent.copy(alpha = 0.12f), OrangeAccent, status.labelVi)
-        VehicleArrivalStatus.UNKNOWN -> Triple(Color(0xFF8E8E93).copy(alpha = 0.12f), Color(0xFF8E8E93), "Không đủ dữ liệu")
+        VehicleArrivalStatus.UNKNOWN -> Triple(MaterialTheme.colorScheme.neutralText.copy(alpha = 0.12f), MaterialTheme.colorScheme.neutralText, "Không đủ dữ liệu")
     }
 
     Surface(

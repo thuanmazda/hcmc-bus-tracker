@@ -10,6 +10,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.hcmcbustracker.core.model.ArrivalVehicle
+import com.hcmcbustracker.feature.prediction.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -163,7 +164,7 @@ class BusArrivalNotificationManager @Inject constructor(
         val bigText = "$message\n\n⚠️ $DISCLAIMER"
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_bus_transit)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
@@ -185,7 +186,7 @@ class BusArrivalNotificationManager @Inject constructor(
         val message = "Điểm đến: $stopName • $statusText"
 
         val builder = NotificationCompat.Builder(context, TRACKING_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_bus_transit)
             .setContentTitle(title)
             .setContentText(message)
             .setOngoing(true)

@@ -12,7 +12,8 @@ data class Timetable(
     val headway: String,
     val totalTrip: Int,
     val operationTime: String,
-    val applyDates: String
+    val applyDates: String,
+    val isCurrent: Boolean = true
 )
 
 @Serializable

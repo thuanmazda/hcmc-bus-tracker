@@ -1,5 +1,9 @@
 package com.hcmcbustracker.core.model
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -36,6 +40,8 @@ data class ActiveVehicleSummary(
 object ActiveFleetRegistry {
 
     private val fleetMap = ConcurrentHashMap<String, ActiveVehicleSummary>()
+    private val _fleetVersion = MutableStateFlow(0L)
+    val fleetVersion: StateFlow<Long> = _fleetVersion.asStateFlow()
 
     /**
      * Registers or updates an observed vehicle from route polling telematics.
@@ -75,6 +81,7 @@ object ActiveFleetRegistry {
                 lastSeenMillis = now,
                 latencyCategory = telemetry.latencyCategory
             )
+            _fleetVersion.update { it + 1 }
         }
     }
 
@@ -132,18 +139,20 @@ object ActiveFleetRegistry {
      */
     fun pruneStale(maxAgeMillis: Long = 20 * 60 * 1000L) {
         val cutoff = System.currentTimeMillis() - maxAgeMillis
-        fleetMap.entries.removeIf {
+        val removed = fleetMap.entries.removeIf {
             val ts = it.value.gpsTimestampMillis ?: it.value.lastSeenMillis
             ts < cutoff
         }
+        if (removed) _fleetVersion.update { it + 1 }
     }
 
     fun evictStaleVehicles(nowMillis: Long = System.currentTimeMillis(), maxAgeMillis: Long = 20 * 60 * 1000L) {
         val cutoff = nowMillis - maxAgeMillis
-        fleetMap.entries.removeIf {
+        val removed = fleetMap.entries.removeIf {
             val ts = it.value.gpsTimestampMillis ?: it.value.lastSeenMillis
             ts < cutoff
         }
+        if (removed) _fleetVersion.update { it + 1 }
     }
 
     /**
@@ -151,5 +160,6 @@ object ActiveFleetRegistry {
      */
     fun clear() {
         fleetMap.clear()
+        _fleetVersion.update { it + 1 }
     }
 }

@@ -26,6 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hcmcbustracker.core.designsystem.component.RouteBadge
+import com.hcmcbustracker.core.designsystem.theme.StatusDelayed
+import com.hcmcbustracker.core.designsystem.theme.StatusFresh
+import com.hcmcbustracker.core.designsystem.theme.neutralText
+import com.hcmcbustracker.core.designsystem.theme.warningAccent
 import com.hcmcbustracker.core.model.GpsLatencyCategory
 import com.hcmcbustracker.core.model.PositionSource
 import com.hcmcbustracker.core.model.VehicleArrivalStatus
@@ -140,11 +144,11 @@ fun VehicleOverlapPickerSheet(
                         PositionSource.UNKNOWN -> "Thiếu dữ liệu"
                     }
                     val statusColor = when (pos.latencyCategory) {
-                        GpsLatencyCategory.FRESH -> Color(0xFF2E7D32)
-                        GpsLatencyCategory.SLIGHT_DELAY -> Color(0xFF00695C)
-                        GpsLatencyCategory.DELAYED -> Color(0xFFF57F17)
-                        GpsLatencyCategory.STALE -> Color(0xFFC62828)
-                        GpsLatencyCategory.UNKNOWN -> Color(0xFF616161)
+                        GpsLatencyCategory.FRESH -> StatusFresh
+                        GpsLatencyCategory.SLIGHT_DELAY -> StatusDelayed
+                        GpsLatencyCategory.DELAYED -> MaterialTheme.colorScheme.warningAccent
+                        GpsLatencyCategory.STALE -> MaterialTheme.colorScheme.error
+                        GpsLatencyCategory.UNKNOWN -> MaterialTheme.colorScheme.neutralText
                     }
                     val distText = pos.distanceToNextStopMeters?.let { m ->
                         if (m < 1000.0) "${m.toInt()}m" else String.format(java.util.Locale.US, "%.1f km", m / 1000.0)
